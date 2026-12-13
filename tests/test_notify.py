@@ -12,6 +12,8 @@ TODAY = date(2026, 12, 13)
 
 
 class FakeBms:
+    city_slug = "hyderabad"
+
     def __init__(self, available: set[str]) -> None:
         self.available = available
 
@@ -60,10 +62,49 @@ async def test_remainder_notifies_and_deletes_match(repo: RequestRepository) -> 
         "Prasads Multiplex: Hyderabad (PRHN) on 13 Dec 2026\n"
         "Showtimes:\n"
         "11:00 AM (SCREEN 2): 3 seats available\n"
-        "02:00 PM (SCREEN 1): 3 seats available",
+        "🎟 https://in.bookmyshow.com/movies/hyderabad/seat-layout/ET_MATCH/PRHN/s1/20261213\n"
+        "02:00 PM (SCREEN 1): 3 seats available\n"
+        "🎟 https://in.bookmyshow.com/movies/hyderabad/seat-layout/ET_MATCH/PRHN/s2/20261213",
     )]
     remaining = await repo.list_all()
     assert [r.movie_code for r in remaining] == ["ET_LATER"]
+
+
+class FakeSeatBms(FakeBms):
+    async def fetch_seat_layout(self, session_id: str, venue_code: str):
+        from bms_notifier.services.seat_decoder import Seat, SeatState
+
+        return (
+            Seat(row="K", number="1", state=SeatState.AVAILABLE, category="GOLD"),
+            Seat(row="K", number="2", state=SeatState.AVAILABLE, category="GOLD"),
+            Seat(row="K", number="3", state=SeatState.NOT_AVAILABLE, category="GOLD"),
+        )
+
+
+async def test_seat_preferences_met_notifies(repo: RequestRepository) -> None:
+    await repo.create(42, "ET_MATCH", "PRHN", TODAY, min_adjacent_seats=2, seat_category="GOLD")
+    sent: list[tuple[int, str]] = []
+
+    async def send(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    notified = await remainder_job(repo, FakeSeatBms({"ET_MATCH"}), send)  # type: ignore[arg-type]
+    assert notified == 1
+    assert "best adjacent: 2 in row K" in sent[0][1]
+    assert await repo.list_all() == []
+
+
+async def test_seat_preferences_unmet_keeps_watching(repo: RequestRepository) -> None:
+    await repo.create(42, "ET_MATCH", "PRHN", TODAY, min_adjacent_seats=3, seat_category="GOLD")
+    sent: list[tuple[int, str]] = []
+
+    async def send(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    notified = await remainder_job(repo, FakeSeatBms({"ET_MATCH"}), send)  # type: ignore[arg-type]
+    assert notified == 0
+    assert sent == []
+    assert len(await repo.list_all()) == 1  # still watching
 
 
 async def test_remainder_no_rows(repo: RequestRepository) -> None:

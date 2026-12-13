@@ -39,6 +39,13 @@ def build_scheduler(
         except Exception:  # noqa: BLE001
             log.exception("daily cleanup failed")
 
+    async def _heartbeat() -> None:
+        try:
+            settings.heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
+            settings.heartbeat_path.touch()
+        except Exception:  # noqa: BLE001
+            log.exception("heartbeat touch failed")
+
     scheduler.add_job(
         _remainder,
         trigger=IntervalTrigger(seconds=settings.remainder_interval_seconds),
@@ -50,6 +57,13 @@ def build_scheduler(
         _cleanup,
         trigger=CronTrigger(hour=0, minute=0, timezone="UTC"),
         id="daily_cleanup",
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _heartbeat,
+        trigger=IntervalTrigger(seconds=settings.heartbeat_interval_seconds),
+        id="heartbeat",
         max_instances=1,
         coalesce=True,
     )

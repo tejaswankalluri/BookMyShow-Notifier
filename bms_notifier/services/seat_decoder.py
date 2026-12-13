@@ -41,6 +41,7 @@ class Seat:
     category: str = ""
     segment: str = ""
     row_id: str = ""
+    position: int = -1  # physical slot index within the row token stream (-1 = unknown)
 
     @property
     def label(self) -> str:
@@ -94,15 +95,27 @@ def decrypt_seat_layout(encoded: str) -> str:
         raise SeatLayoutDecodeError("seat-layout decryption failed") from exc
 
 
-def parse_decrypted_seats(plaintext: str) -> tuple[Seat, ...]:
-    """Parse the compact GETSEATLAYOUT plaintext conservatively."""
+@dataclass(frozen=True)
+class LayoutRow:
+    """One row in stream order; label '' marks a spacer (vertical aisle) row."""
+
+    label: str
+    seats: tuple[Seat, ...] = ()
+
+
+def parse_layout(plaintext: str) -> tuple[LayoutRow, ...]:
+    """Parse rows preserving stream order, spacer rows, and slot positions.
+
+    Each row's tokens form a fixed slot grid: token index = physical column,
+    status-0 tokens are empty slots (aisles/end padding) that keep the
+    columns after them aligned exactly as BookMyShow renders them.
+    """
     if "||" not in plaintext:
         raise SeatLayoutDecodeError("seat-layout plaintext is missing its section delimiter")
     area_text, row_text = plaintext.split("||", 1)
     areas = _parse_areas(area_text)
-    # Dedupe on physical identity (area, row_id, internal number); visible
-    # labels repeat across areas and must stay distinct.
-    seats: dict[tuple[str, str, str], Seat] = {}
+    rows: list[LayoutRow] = []
+    total_seats = 0
     for raw_row in row_text.split("|"):
         if not raw_row:
             continue
@@ -112,24 +125,40 @@ def parse_decrypted_seats(plaintext: str) -> tuple[Seat, ...]:
         row_id, row = parts[0].strip(), parts[1].strip().upper()
         if not row or not row_id:
             # Spacer/gangway pseudo-rows (e.g. "0::A000:A0+0") have an empty
-            # row label and only status-0 tokens; skip those. A row with real
-            # seats but no label is a format change worth failing on.
+            # row label and only status-0 tokens; keep them as blank rows so
+            # the vertical gap survives. A row with real seats but no label
+            # is a format change worth failing on.
             if all(_is_gangway_token(t) for t in parts[2:]):
+                rows.append(LayoutRow(label="", seats=()))
                 continue
             raise SeatLayoutDecodeError("seat-layout contains an unidentified row")
-        for raw_seat in parts[2:]:
+        row_seats: dict[tuple[str, str], Seat] = {}
+        for position, raw_seat in enumerate(parts[2:]):
             if not raw_seat:
                 continue
-            seat = _parse_seat_token(raw_seat, row_id=row_id, row=row, areas=areas)
+            seat = _parse_seat_token(
+                raw_seat, row_id=row_id, row=row, areas=areas, position=position
+            )
             if seat is None:
                 continue
-            key = (seat.segment, row_id, seat_internal_number(raw_seat))
-            existing = seats.get(key)
+            # Dedupe on physical identity (area, internal number); visible
+            # labels repeat across areas and must stay distinct.
+            key = (seat.segment, seat_internal_number(raw_seat))
+            existing = row_seats.get(key)
             if existing is None or _state_rank(seat.state) > _state_rank(existing.state):
-                seats[key] = seat
-    if not seats:
+                row_seats[key] = seat
+        ordered = tuple(sorted(row_seats.values(), key=lambda s: s.position))
+        total_seats += len(ordered)
+        rows.append(LayoutRow(label=row, seats=ordered))
+    if not total_seats:
         raise SeatLayoutDecodeError("seat-layout plaintext did not contain any seats")
-    return tuple(sorted(seats.values(), key=_seat_sort_key))
+    return tuple(rows)
+
+
+def parse_decrypted_seats(plaintext: str) -> tuple[Seat, ...]:
+    """All seats flattened from the layout (spacer rows dropped)."""
+    seats = [seat for row in parse_layout(plaintext) for seat in row.seats]
+    return tuple(sorted(seats, key=_seat_sort_key))
 
 
 def _is_gangway_token(raw_seat: str) -> bool:
@@ -144,6 +173,10 @@ def seat_internal_number(raw_seat: str) -> str:
 
 def decode_seats(encoded: str) -> tuple[Seat, ...]:
     return parse_decrypted_seats(decrypt_seat_layout(encoded))
+
+
+def decode_layout(encoded: str) -> tuple[LayoutRow, ...]:
+    return parse_layout(decrypt_seat_layout(encoded))
 
 
 def _parse_areas(value: str) -> dict[str, tuple[str, str]]:
@@ -164,6 +197,7 @@ def _parse_seat_token(
     row_id: str,
     row: str,
     areas: dict[str, tuple[str, str]],
+    position: int = -1,
 ) -> Seat | None:
     parts = value.split("+")
     encoded = parts[0]
@@ -192,6 +226,7 @@ def _parse_seat_token(
         category=category,
         segment=area_id,
         row_id=row_id,
+        position=position,
     )
 
 

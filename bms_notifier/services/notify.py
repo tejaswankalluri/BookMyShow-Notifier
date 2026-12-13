@@ -15,8 +15,9 @@ from datetime import date
 
 from ..db.repository import RequestRepository, RequestRow
 from ..venues import VENUE_NAMES
-from .bms_client import BmsClient, MovieListing, format_show_line
+from .bms_client import BmsClient, MovieListing, build_booking_url, format_show_line
 from .seat_decoder import SeatSummary
+from .seat_match import SeatMatch, evaluate_show, preference_met
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,8 @@ def format_notification(
     venue_code: str,
     show_date: date,
     seat_summaries: dict[str, SeatSummary | None] | None = None,
+    seat_matches: dict[str, SeatMatch] | None = None,
+    city_slug: str = "hyderabad",
 ) -> str:
     """Enriched alert using the same schedule payload that detected the match.
 
@@ -48,7 +51,17 @@ def format_notification(
         lines.append("Showtimes:")
         for show in listing.shows[:8]:
             summary = (seat_summaries or {}).get(show.session_id)
-            lines.append(format_show_line(show, summary))
+            line = format_show_line(show, summary)
+            match = (seat_matches or {}).get(show.session_id)
+            if match is not None and match.best_run > 0:
+                line += f" · best adjacent: {match.best_run} in row {match.best_row}"
+            lines.append(line)
+            if show.session_id:
+                url = build_booking_url(
+                    city_slug, listing.event_code, venue_code,
+                    show.session_id, show_date,
+                )
+                lines.append(f"🎟 {url}")
     elif listing.show_times:
         lines.append(f"Showtimes: {', '.join(listing.show_times)}")
     return "\n".join(lines)
@@ -72,15 +85,50 @@ async def _check_one(
                   row.id, row.movie_code, row.venue_code, row.date, listing is not None)
         if listing is None:
             return False
-        try:
-            summaries = await bms.fetch_seat_summaries(listing, row.venue_code)
-        except Exception:  # noqa: BLE001 - seat info is enrichment only
-            log.warning("seat summaries failed id=%s", row.id)
-            summaries = {}
+
+        summaries: dict[str, SeatSummary | None] = {}
+        matches: dict[str, SeatMatch] = {}
+        if row.has_seat_preferences:
+            # Seat-aware watch: only alert when a show satisfies the
+            # adjacency/category preferences; otherwise keep watching.
+            for show in listing.shows[:8]:
+                if not show.session_id:
+                    continue
+                seats = await bms.fetch_seat_layout(show.session_id, row.venue_code)
+                if seats is None:
+                    continue
+                summaries[show.session_id] = SeatSummary.from_seats(seats)
+                match = evaluate_show(
+                    seats,
+                    show,
+                    category=row.seat_category,
+                    min_adjacent=row.min_adjacent_seats,
+                )
+                if preference_met(match, min_adjacent=row.min_adjacent_seats):
+                    matches[show.session_id] = match
+            if not matches:
+                log.debug(
+                    "seat prefs unmet id=%s movie=%s venue=%s prefs=[%s]; keep watching",
+                    row.id, row.movie_code, row.venue_code, row.preference_label(),
+                )
+                return False
+        else:
+            try:
+                summaries = await bms.fetch_seat_summaries(listing, row.venue_code)
+            except Exception:  # noqa: BLE001 - seat info is enrichment only
+                log.warning("seat summaries failed id=%s", row.id)
+                summaries = {}
+
         await send(
             row.chat_id,
             format_notification(
-                listing, schedule.venue_name, row.venue_code, row.date, summaries
+                listing,
+                schedule.venue_name,
+                row.venue_code,
+                row.date,
+                summaries,
+                matches,
+                city_slug=bms.city_slug,
             ),
         )
         await repo.delete(row.id)

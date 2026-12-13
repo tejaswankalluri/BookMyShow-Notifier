@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -23,7 +24,14 @@ from typing import Any
 from curl_cffi.requests import AsyncSession
 
 from ..config import Settings
-from .seat_decoder import SeatLayoutDecodeError, SeatSummary, decode_seats
+from .seat_decoder import (
+    LayoutRow,
+    Seat,
+    SeatLayoutDecodeError,
+    SeatSummary,
+    decode_layout,
+    decode_seats,
+)
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +80,20 @@ class VenueSchedule:
 
     def find(self, movie_code: str) -> MovieListing | None:
         return next((m for m in self.movies if m.event_code == movie_code), None)
+
+
+def build_booking_url(
+    city_slug: str, event_code: str, venue_code: str, session_id: str, show_date: date
+) -> str:
+    """Direct seat-layout (booking) URL for one show.
+
+    Format per bms-notifier's show_url/venue_url:
+    /movies/<city>/seat-layout/<ET>/<VENUE>/<session>/<YYYYMMDD>
+    """
+    return (
+        f"https://in.bookmyshow.com/movies/{city_slug}/seat-layout/"
+        f"{event_code}/{venue_code}/{session_id}/{show_date.strftime('%Y%m%d')}"
+    )
 
 
 def format_show_line(show: ShowInfo, summary: SeatSummary | None) -> str:
@@ -175,16 +197,90 @@ def is_challenge(status: int, headers: Any, body_prefix: str) -> bool:
 
 
 class BmsClient:
-    """One shared curl_cffi session; cookies stay in-memory only."""
+    """One shared curl_cffi session; cookies stay in-memory only.
+
+    On a Cloudflare challenge the client rotates through the configured
+    impersonate fallbacks (chrome -> firefox -> safari) and, if all are
+    challenged, backs off for `bms_challenge_cooldown_seconds` without
+    making further requests.
+    """
 
     def __init__(self, settings: Settings, session: Any | None = None) -> None:
         self._settings = settings
         self._session = session if session is not None else AsyncSession(
             timeout=settings.bms_timeout_seconds
         )
+        self._blocked_until = 0.0
+
+    def _impersonate_targets(self) -> list[str]:
+        targets = [self._settings.bms_impersonate, *self._settings.bms_impersonate_fallbacks]
+        return list(dict.fromkeys(t for t in targets if t))
+
+    async def _request_with_fallbacks(
+        self, method: str, url: str, *, label: str, **kwargs: Any
+    ) -> Any | None:
+        """Response, or None on transport failure / active cooldown.
+
+        Challenge responses (non-JSON or cf-mitigated) trigger fallback
+        rotation and, once exhausted, the cooldown window.
+        """
+        if time.monotonic() < self._blocked_until:
+            log.debug("%s skipped: challenge cooldown active", label)
+            return None
+        challenged = False
+        for target in self._impersonate_targets():
+            try:
+                response = await self._session.request(
+                    method,
+                    url,
+                    impersonate=target,
+                    timeout=self._settings.bms_timeout_seconds,
+                    allow_redirects=True,
+                    **kwargs,
+                )
+            except Exception as exc:  # noqa: BLE001 - logged, treated as unknown
+                log.warning("%s request failed impersonate=%s: %s: %s",
+                            label, target, type(exc).__name__, exc)
+                return None
+            content_type = str(response.headers.get("content-type", "")).lower()
+            if response.status_code == 200 and "json" in content_type:
+                return response
+            body_prefix = response.content[:4000].decode("utf-8", errors="ignore")
+            if is_challenge(response.status_code, response.headers, body_prefix):
+                challenged = True
+                log.warning(
+                    "%s challenged (impersonate=%s status=%s); trying next target",
+                    label, target, response.status_code,
+                )
+                continue
+            log.warning(
+                "%s non-JSON response status=%s impersonate=%s ct=%s",
+                label, response.status_code, target, content_type[:40],
+            )
+            return response
+        if challenged:
+            self._blocked_until = (
+                time.monotonic() + self._settings.bms_challenge_cooldown_seconds
+            )
+            log.warning(
+                "%s: all impersonate targets challenged; cooldown=%ss",
+                label, self._settings.bms_challenge_cooldown_seconds,
+            )
+        return None
 
     async def aclose(self) -> None:
         await self._session.close()
+
+    @property
+    def city_slug(self) -> str:
+        return self._settings.bms_region_slug
+
+    def booking_url(
+        self, event_code: str, venue_code: str, session_id: str, show_date: date
+    ) -> str:
+        return build_booking_url(
+            self.city_slug, event_code, venue_code, session_id, show_date
+        )
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -217,30 +313,14 @@ class BmsClient:
             "dateCode": show_date.strftime("%Y%m%d"),
             "regionCode": self._settings.bms_region_code,
         }
-        try:
-            response = await self._session.request(
-                "GET",
-                VENUE_API_URL,
-                headers=self._headers(),
-                params=params,
-                impersonate=self._settings.bms_impersonate,
-                timeout=self._settings.bms_timeout_seconds,
-                allow_redirects=True,
-            )
-        except Exception as exc:  # noqa: BLE001 - logged, treated as unknown
-            log.warning("bms request failed venue=%s date=%s: %s: %s",
-                        venue_code, params["dateCode"], type(exc).__name__, exc)
-            return None
-
-        body_prefix = response.content[:4000].decode("utf-8", errors="ignore")
-        content_type = str(response.headers.get("content-type", "")).lower()
-        if response.status_code != 200 or "json" not in content_type:
-            challenge = is_challenge(response.status_code, response.headers, body_prefix)
-            log.warning(
-                "bms non-JSON response venue=%s date=%s status=%s challenge=%s ct=%s",
-                venue_code, params["dateCode"], response.status_code, challenge,
-                content_type[:40],
-            )
+        response = await self._request_with_fallbacks(
+            "GET",
+            VENUE_API_URL,
+            label=f"bms venue={venue_code} date={params['dateCode']}",
+            headers=self._headers(),
+            params=params,
+        )
+        if response is None:
             return None
         try:
             return response.json()
@@ -255,13 +335,40 @@ class BmsClient:
             return False
         return movie_code in codes
 
-    async def fetch_seats(self, session_id: str, venue_code: str) -> SeatSummary | None:
-        """Seat availability for one show, or None when unknown/unavailable.
+    async def fetch_seat_layout(
+        self, session_id: str, venue_code: str
+    ) -> tuple[Seat, ...] | None:
+        """Decoded seats (with slot positions) for one show, or None."""
+        encoded = await self._fetch_seat_encoded(session_id, venue_code)
+        if encoded is None:
+            return None
+        try:
+            return decode_seats(encoded)
+        except SeatLayoutDecodeError as exc:
+            log.warning("seat decode failed venue=%s session=%s: %s",
+                        venue_code, session_id, exc)
+            return None
 
-        POST GETSEATLAYOUT to the seat service with the same curl_cffi
-        impersonation as the venue API (proven in the spike). The response
-        `strData` is decrypted by services/seat_decoder.py.
-        """
+    async def fetch_seat_layout_rows(
+        self, session_id: str, venue_code: str
+    ) -> tuple[LayoutRow, ...] | None:
+        """Layout rows in stream order incl. spacer rows, or None when unknown."""
+        encoded = await self._fetch_seat_encoded(session_id, venue_code)
+        if encoded is None:
+            return None
+        try:
+            return decode_layout(encoded)
+        except SeatLayoutDecodeError as exc:
+            log.warning("seat decode failed venue=%s session=%s: %s",
+                        venue_code, session_id, exc)
+            return None
+
+    async def fetch_seats(self, session_id: str, venue_code: str) -> SeatSummary | None:
+        """Seat availability summary for one show, or None when unknown."""
+        seats = await self.fetch_seat_layout(session_id, venue_code)
+        return SeatSummary.from_seats(seats) if seats is not None else None
+
+    async def _fetch_seat_encoded(self, session_id: str, venue_code: str) -> str | None:
         if not session_id:
             return None
         fields = {
@@ -290,28 +397,14 @@ class BmsClient:
             "x-region-code": self._settings.bms_region_code,
             "x-region-slug": self._settings.bms_region_slug,
         }
-        try:
-            response = await self._session.request(
-                "POST",
-                SEAT_SERVICE_URL,
-                headers=headers,
-                data=fields,
-                impersonate=self._settings.bms_impersonate,
-                timeout=self._settings.bms_timeout_seconds,
-                allow_redirects=True,
-            )
-        except Exception as exc:  # noqa: BLE001 - logged, treated as unknown
-            log.warning("seat request failed venue=%s session=%s: %s: %s",
-                        venue_code, session_id, type(exc).__name__, exc)
-            return None
-        content_type = str(response.headers.get("content-type", "")).lower()
-        if response.status_code != 200 or "json" not in content_type:
-            body_prefix = response.content[:4000].decode("utf-8", errors="ignore")
-            log.warning(
-                "seat non-JSON response venue=%s session=%s status=%s challenge=%s",
-                venue_code, session_id, response.status_code,
-                is_challenge(response.status_code, response.headers, body_prefix),
-            )
+        response = await self._request_with_fallbacks(
+            "POST",
+            SEAT_SERVICE_URL,
+            label=f"seat venue={venue_code} session={session_id}",
+            headers=headers,
+            data=fields,
+        )
+        if response is None:
             return None
         try:
             payload = response.json()
@@ -323,13 +416,7 @@ class BmsClient:
             return None
         if not success or not encoded:
             return None
-        try:
-            seats = decode_seats(str(encoded))
-        except SeatLayoutDecodeError as exc:
-            log.warning("seat decode failed venue=%s session=%s: %s",
-                        venue_code, session_id, exc)
-            return None
-        return SeatSummary.from_seats(seats)
+        return str(encoded)
 
     async def fetch_seat_summaries(
         self, listing: MovieListing, venue_code: str, limit: int = 8

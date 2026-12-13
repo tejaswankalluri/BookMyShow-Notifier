@@ -15,6 +15,7 @@ dependencies = [
     "python-telegram-bot>=21.10,<23",
     "APScheduler>=3.10,<4",
     "cryptography>=44,<47",
+    "pillow>=13.0.0",
 ]
 
 [dependency-groups]

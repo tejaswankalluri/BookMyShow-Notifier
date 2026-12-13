@@ -7,8 +7,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# uv (project is managed with uv locally; same lockfile in the image)
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+# uv (project is managed with uv locally; same lockfile in the image).
+# Installed from PyPI rather than the ghcr.io image so the build also works
+# on IPv6-only hosts (ghcr.io has no AAAA record).
+RUN pip install --no-cache-dir uv
 
 COPY pyproject.toml uv.lock ./
 COPY bms_notifier ./bms_notifier
@@ -22,5 +24,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
     DATABASE_PATH=/data/bookmyshow.db
 
 USER appuser
+
+HEALTHCHECK --interval=60s --timeout=10s --start-period=180s --retries=3 \
+    CMD ["python", "-m", "bms_notifier.healthcheck"]
 
 CMD ["python", "-m", "bms_notifier"]

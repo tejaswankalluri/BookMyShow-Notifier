@@ -12,6 +12,7 @@ from bms_notifier.services.seat_decoder import (
     decode_seats,
     decrypt_seat_layout,
     parse_decrypted_seats,
+    parse_layout,
 )
 
 
@@ -66,6 +67,25 @@ def test_spacer_gangway_row_is_skipped() -> None:
     plaintext = "EXECUTIVE:A:0000000002||1:A:A1011+47|0::A000:A0+0|2:B:A2012+46|"
     seats = parse_decrypted_seats(plaintext)
     assert [s.label for s in seats] == ["A47", "B46"]
+
+
+def test_layout_preserves_slots_and_spacer_rows() -> None:
+    # Slot 0 = gangway, slots 1-2 seats, slots 3-4 gangway (aisle), slot 5 seat.
+    # Then a spacer pseudo-row, then row B.
+    plaintext = (
+        "EXECUTIVE:A:0002||"
+        "1:A:A000:A1011+1:A1012+2:A0+0:A0+0:A1015+3|"
+        "0::A000:A0+0|"
+        "2:B:A1011+1|"
+    )
+    rows = parse_layout(plaintext)
+    assert [r.label for r in rows] == ["A", "", "B"]
+    seats_a = rows[0].seats
+    assert [(s.number, s.position) for s in seats_a] == [("1", 1), ("2", 2), ("3", 5)]
+    assert rows[1].seats == ()
+    # Flattened view drops the spacer but keeps positions
+    flat = parse_decrypted_seats(plaintext)
+    assert [s.position for s in flat if s.row == "A"] == [1, 2, 5]
 
 
 def test_unidentified_row_with_real_seats_still_fails() -> None:

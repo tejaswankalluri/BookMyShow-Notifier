@@ -17,15 +17,27 @@ from bms_notifier.telegram.handlers import (
 from bms_notifier.venues import VENUE_MESSAGES, VENUE_NAMES
 
 TODAY = date(2026, 12, 13)
+BOOKING = (
+    "https://in.bookmyshow.com/movies/hyderabad/seat-layout/ET00526528/PRHN/"
+)
+BOOKING_S1 = BOOKING + "s1/20261214"
+BOOKING_S2 = BOOKING + "s2/20261214"
 
 
 class FakeMessage:
     def __init__(self, text: str | None = None) -> None:
         self.text = text
         self.replies: list[str] = []
+        self.photos: list[tuple[bytes, str | None]] = []
+        self.kwargs = {}
 
-    async def reply_text(self, text: str) -> None:
+    async def reply_text(self, text: str, **kwargs) -> None:
+        self.kwargs = kwargs
         self.replies.append(text)
+
+    async def reply_photo(self, photo, caption: str | None = None, **kwargs) -> None:
+        data = photo.read() if hasattr(photo, "read") else bytes(photo)
+        self.photos.append((data, caption))
 
 
 def make_update(text: str | None, chat_id: int = 7):
@@ -39,15 +51,33 @@ def make_update(text: str | None, chat_id: int = 7):
 class FakeBms:
     """Schedule lookup returning None (unknown) unless preset."""
 
-    def __init__(self, schedule=None, summaries=None) -> None:
+    city_slug = "hyderabad"
+
+    def __init__(self, schedule=None, summaries=None, layout=None) -> None:
         self.schedule = schedule
         self.summaries = summaries or {}
+        self.layout = layout
 
     async def fetch_schedule(self, venue_code: str, show_date: date):
         return self.schedule
 
     async def fetch_seat_summaries(self, listing, venue_code: str):
         return self.summaries
+
+    async def fetch_seat_layout(self, session_id: str, venue_code: str):
+        return self.layout
+
+    async def fetch_seat_layout_rows(self, session_id: str, venue_code: str):
+        if self.layout is None:
+            return None
+        from bms_notifier.services.seat_decoder import LayoutRow
+
+        rows: dict[str, list] = {}
+        for seat in self.layout:
+            rows.setdefault(seat.row, []).append(seat)
+        return tuple(
+            LayoutRow(label=row, seats=tuple(seats)) for row, seats in rows.items()
+        )
 
 
 def make_context(repo: RequestRepository, bms=None):
@@ -166,6 +196,8 @@ async def test_seats_command_shows_availability(repo: RequestRepository) -> None
     assert "Prasads Multiplex: Hyderabad (PRHN) on 14 Dec 2026" in text
     assert "11:00 AM (SCREEN 2): 38 seats available of 120 [GOLD: 20, SILVER: 18]" in text
     assert "02:00 PM (SCREEN 1): seat info unavailable" in text
+    assert f"🎟 {BOOKING_S1}" in text
+    assert f"🎟 {BOOKING_S2}" in text
 
 
 async def test_seats_command_not_listed_and_invalid(repo: RequestRepository) -> None:
@@ -201,6 +233,70 @@ async def test_delete_enrollment(repo: RequestRepository) -> None:
     await delete_enrollment(update, ctx)  # type: ignore[arg-type]
     assert message.replies == [f"Deleted #{row_id}: ET00310790 at PVKC on 15-12-2026"]
     assert await repo.list_all() == []
+
+
+def _seat_map_schedule():
+    from bms_notifier.services.bms_client import MovieListing, ShowInfo, VenueSchedule
+    from bms_notifier.services.seat_decoder import Seat, SeatState
+
+    schedule = VenueSchedule(
+        venue_name="Prasads Multiplex: Hyderabad",
+        movies=(
+            MovieListing(
+                event_code="ET00526528",
+                title="Idupu Kayitham",
+                language="Telugu",
+                dimension="2D",
+                shows=(ShowInfo(time="11:00 AM", session_id="s1", screen="SCREEN 2"),),
+            ),
+        ),
+    )
+    layout = (
+        Seat(row="K", number="1", state=SeatState.AVAILABLE, category="GOLD"),
+        Seat(row="K", number="2", state=SeatState.NOT_AVAILABLE, category="GOLD"),
+        Seat(row="K", number="3", state=SeatState.UNKNOWN, category="GOLD"),
+    )
+    return schedule, layout
+
+
+async def test_seats_command_seat_map_sends_photo(repo: RequestRepository) -> None:
+    schedule, layout = _seat_map_schedule()
+    update, message = make_update("/seats ET00526528 PRHN 14-12-2026 11:00")
+    await seats(update, make_context(repo, FakeBms(schedule, layout=layout)))  # type: ignore[arg-type]
+    assert message.replies == []
+    assert len(message.photos) == 1
+    png, caption = message.photos[0]
+    assert png.startswith(b"\x89PNG")
+    assert caption is not None
+    assert "Idupu Kayitham (ET00526528)" in caption
+    assert "11:00 AM (SCREEN 2)" in caption
+    assert "1/3 seats available" in caption
+    assert f"🎟 Book now: {BOOKING_S1}" in caption
+
+    # Unknown time lists the available showtimes
+    update, message = make_update("/seats ET00526528 PRHN 14-12-2026 09:00")
+    await seats(update, make_context(repo, FakeBms(schedule, layout=layout)))  # type: ignore[arg-type]
+    assert "No show at '09:00'" in message.replies[0]
+    assert "11:00 AM" in message.replies[0]
+
+
+async def test_seats_command_map_falls_back_to_text(
+    repo: RequestRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import bms_notifier.telegram.handlers as handlers_module
+
+    def boom(**kwargs):
+        raise RuntimeError("render exploded")
+
+    monkeypatch.setattr(handlers_module, "render_seat_layout_png", boom)
+    schedule, layout = _seat_map_schedule()
+    update, message = make_update("/seats ET00526528 PRHN 14-12-2026 11:00")
+    await seats(update, make_context(repo, FakeBms(schedule, layout=layout)))  # type: ignore[arg-type]
+    assert message.photos == []
+    assert len(message.replies) == 1
+    assert "<code>" in message.replies[0]
+    assert "K: OX?" in message.replies[0]
+    assert f"Book now: {BOOKING_S1}" in message.replies[0]
 
 
 def test_venue_names_parsed() -> None:

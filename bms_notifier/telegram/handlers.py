@@ -8,15 +8,21 @@ isBetween(now, now+7d) on a midnight-parsed date rejected same-day dates).
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from telegram import Update
+from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from ..db.repository import RequestRepository, RequestRow
-from ..services.bms_client import VenueSchedule, format_show_line
+from ..services.bms_client import VenueSchedule, build_booking_url, format_show_line
+from ..services.seat_decoder import SeatSummary
+from ..services.seat_image import render_seat_layout_png
+from ..services.seat_map import format_seat_map
 from ..venues import VENUE_MESSAGES, VENUE_NAMES
 
 log = logging.getLogger(__name__)
@@ -31,10 +37,12 @@ Available commands are:
 /seats <movie_code> <venue_code> <date_string> - Show seat availability
 per showtime for a listed movie
 
-/enroll <movie_code> <venue_code> <date_string> - Enroll for notification
-for given movie at given venue on given date
+/enroll <movie_code> <venue_code> <date_string> [seats:N] [cat:NAME] - Enroll
+for notification for given movie at given venue on given date.
+Optional seats:N = alert only when N adjacent seats are available;
+cat:NAME = only seats in that category (e.g. cat:GOLD).
 
-- Example Usage: /enroll ET00310790 PVKC 22-04-2021
+- Example Usage: /enroll ET00310790 PVKC 22-04-2021 seats:2 cat:GOLD
 
 - Date string should be in DD-MM-YYYY format
 
@@ -42,19 +50,27 @@ for given movie at given venue on given date
 
 - Sample URL with movie code at end: https://in.bookmyshow.com/kochi/movies/spider-man-no-way-home/ET00310790"""
 
+@dataclass(frozen=True)
+class EnrollSpec:
+    movie_code: str
+    venue_code: str
+    show_date: date
+    min_adjacent_seats: int = 0
+    seat_category: str = ""
+
+
 def parse_enroll(
     text: str, today: date, command: str = "enroll"
-) -> tuple[str, str, date] | str:
-    """Parse '/enroll ET… VENUE DD-MM-YYYY' (also reused by /seats).
+) -> EnrollSpec | str:
+    """Parse '/enroll ET… VENUE DD-MM-YYYY [seats:N] [cat:NAME]' (also reused by /seats).
 
-    Returns (movie_code, venue_code, show_date) or an error message string
-    ready to send back to the user.
+    Returns an EnrollSpec or an error message string ready to send to the user.
     """
     usage = f"input should be /{command} MOVIECODE VENUECODE DATE"
     parts = text.split()
-    if len(parts) != 4:
+    if len(parts) < 4:
         return f"Invalid Input. {usage}"
-    _, movie_code, venue_code, date_str = parts
+    _, movie_code, venue_code, date_str = parts[:4]
     if not movie_code.startswith("ET"):
         return f"Invalid Movie code. {usage}"
     if len(venue_code) != 4:
@@ -65,7 +81,33 @@ def parse_enroll(
         return "Invalid date. date should be a week from now. format(DD-MM-YYYY)"
     if not (today <= show_date <= today + timedelta(days=7)):
         return "Invalid date. date should be a week from now. format(DD-MM-YYYY)"
-    return movie_code, venue_code, show_date
+
+    min_adjacent = 0
+    category = ""
+    for token in parts[4:]:
+        key, sep, value = token.partition(":")
+        if not sep:
+            return f"Invalid option '{token}'. {usage} [seats:N] [cat:NAME]"
+        if key == "seats":
+            try:
+                min_adjacent = int(value)
+            except ValueError:
+                min_adjacent = 0
+            if min_adjacent < 1:
+                return "Invalid seats option. seats:N needs a positive number, e.g. seats:2"
+        elif key == "cat":
+            category = value.strip().upper()
+            if not category:
+                return "Invalid cat option. cat:NAME needs a category, e.g. cat:GOLD"
+        else:
+            return f"Invalid option '{token}'. {usage} [seats:N] [cat:NAME]"
+    return EnrollSpec(
+        movie_code=movie_code,
+        venue_code=venue_code,
+        show_date=show_date,
+        min_adjacent_seats=min_adjacent,
+        seat_category=category,
+    )
 
 
 def _repo(context: ContextTypes.DEFAULT_TYPE) -> RequestRepository:
@@ -93,13 +135,26 @@ async def enroll(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if isinstance(parsed, str):
         await message.reply_text(parsed)
         return
-    movie_code, venue_code, show_date = parsed
     repo = _repo(context)
     try:
-        if await repo.exists(chat_id, movie_code, venue_code, show_date):
+        if await repo.exists(
+            chat_id,
+            parsed.movie_code,
+            parsed.venue_code,
+            parsed.show_date,
+            parsed.min_adjacent_seats,
+            parsed.seat_category,
+        ):
             await message.reply_text("Already Exist")
             return
-        await repo.create(chat_id, movie_code, venue_code, show_date)
+        await repo.create(
+            chat_id,
+            parsed.movie_code,
+            parsed.venue_code,
+            parsed.show_date,
+            parsed.min_adjacent_seats,
+            parsed.seat_category,
+        )
     except Exception:  # noqa: BLE001 - original swallowed errors silently
         log.exception("enroll failed chat_id=%s", chat_id)
         return
@@ -167,17 +222,18 @@ def format_waiting_list(
         )
         venue = f"{venue_name} ({r.venue_code})" if venue_name else r.venue_code
         when = r.date.strftime("%d %b %Y")
+        prefs = f" [{r.preference_label()}]" if r.has_seat_preferences else ""
         # Lead with the enrollment id so /delete <id> can reference it.
         if listing is not None and listing.title:
             heading = f"{listing.title} ({r.movie_code})"
             if listing.subtitle:
                 heading += f" — {listing.subtitle}"
-            line = f"#{r.id} {heading} at {venue} on {when}"
+            line = f"#{r.id} {heading} at {venue} on {when}{prefs}"
             if listing.show_times:
                 line += f"\n   Showtimes: {', '.join(listing.show_times)}"
             lines.append(line)
         else:
-            lines.append(f"#{r.id} {r.movie_code} at {venue} on {when}")
+            lines.append(f"#{r.id} {r.movie_code} at {venue} on {when}{prefs}")
     lines.append("\nRemove one with /delete <id>")
     return "\n".join(lines)
 
@@ -214,16 +270,39 @@ async def delete_enrollment(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     )
 
 
+def _normalize_time(value: str) -> str:
+    """'11:00 AM' / '11:00' / '14:00' -> '11:00' (24h HH:MM) for matching."""
+    import re
+
+    m = re.search(r"(\d{1,2}):(\d{2})\s*([AaPp][Mm])?", value)
+    if not m:
+        return "".join(value.split()).upper()
+    hour, minute = int(m.group(1)), int(m.group(2))
+    suffix = (m.group(3) or "").upper()
+    if suffix == "PM" and hour < 12:
+        hour += 12
+    elif suffix == "AM" and hour == 12:
+        hour = 0
+    return f"{hour:02d}:{minute:02d}"
+
+
 async def seats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """'/seats ET… VENUE DD-MM-YYYY' — per-showtime seat availability."""
+    """'/seats ET… VENUE DD-MM-YYYY [HH:MM]' — availability, or a seat map
+    for one showtime when the optional time token is given."""
     message = update.effective_message
     if message is None or message.text is None:
         return
-    parsed = parse_enroll(message.text, _today(context), command="seats")
+    parts = message.text.split()
+    time_arg = parts[4] if len(parts) >= 5 else ""
+    parsed = parse_enroll(" ".join(parts[:4]), _today(context), command="seats")
     if isinstance(parsed, str):
         await message.reply_text(parsed)
         return
-    movie_code, venue_code, show_date = parsed
+    movie_code, venue_code, show_date = (
+        parsed.movie_code,
+        parsed.venue_code,
+        parsed.show_date,
+    )
     bms = context.application.bot_data.get("bms")
     if bms is None:
         await message.reply_text("Seat lookup is unavailable right now. Try again in a bit.")
@@ -243,8 +322,74 @@ async def seats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"{show_date.strftime('%d-%m-%Y')} yet. Enroll with /enroll to get notified."
         )
         return
-    summaries = await bms.fetch_seat_summaries(listing, venue_code)
     venue = schedule.venue_name or VENUE_NAMES.get(venue_code) or venue_code
+
+    if time_arg:
+        wanted = _normalize_time(time_arg)
+        show = next(
+            (s for s in listing.shows if _normalize_time(s.time) == wanted), None
+        )
+        if show is None:
+            times = ", ".join(s.time for s in listing.shows) or "(no showtimes)"
+            await message.reply_text(
+                f"No show at '{time_arg}' for {movie_code}. Available showtimes: {times}"
+            )
+            return
+        layout_rows = await bms.fetch_seat_layout_rows(show.session_id, venue_code)
+        if layout_rows is None:
+            await message.reply_text(
+                f"Seat info unavailable for {show.time} right now. Try again in a bit."
+            )
+            return
+        layout = tuple(s for row in layout_rows for s in row.seats)
+        summary = SeatSummary.from_seats(layout)
+        date_label = show_date.strftime("%d %b %Y")
+        booking_url = ""
+        if show.session_id:
+            booking_url = build_booking_url(
+                bms.city_slug, movie_code, venue_code, show.session_id, show_date
+            )
+        try:
+            png = render_seat_layout_png(
+                listing=listing,
+                show=show,
+                venue_name=venue,
+                venue_code=venue_code,
+                show_date_label=date_label,
+                seats=layout,
+                summary=summary,
+                rows=layout_rows,
+            )
+            heading = f"🎬 {listing.title or movie_code} ({movie_code})"
+            if listing.subtitle:
+                heading += f" — {listing.subtitle}"
+            caption_lines = [
+                heading,
+                f"{venue} ({venue_code}) on {date_label} · {show.time}"
+                + (f" ({show.screen})" if show.screen else ""),
+                f"{summary.available}/{summary.total} seats available",
+                "🟩 available · ⬛ booked · 🟧 unknown (pinch to zoom)",
+            ]
+            if booking_url:
+                caption_lines.append(f"🎟 Book now: {booking_url}")
+            caption = "\n".join(caption_lines)
+            await message.reply_photo(photo=io.BytesIO(png), caption=caption)
+        except Exception:  # noqa: BLE001 - fall back to the text seat map
+            log.exception("seat image render failed; falling back to text map")
+            for chunk in format_seat_map(
+                listing=listing,
+                show=show,
+                venue_name=venue,
+                venue_code=venue_code,
+                show_date_label=date_label,
+                seats=layout,
+                summary=summary,
+                booking_url=booking_url,
+            ):
+                await message.reply_text(chunk, parse_mode=ParseMode.HTML)
+        return
+
+    summaries = await bms.fetch_seat_summaries(listing, venue_code)
     heading = f"🎬 {listing.title or movie_code} ({movie_code})"
     if listing.subtitle:
         heading += f" — {listing.subtitle}"
@@ -263,6 +408,11 @@ async def seats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             else:
                 line += ": seat info unavailable"
             lines.append(line)
+            if show.session_id:
+                url = build_booking_url(
+                    bms.city_slug, movie_code, venue_code, show.session_id, show_date
+                )
+                lines.append(f"🎟 {url}")
     elif listing.show_times:
         lines.append(f"Showtimes: {', '.join(listing.show_times)}")
     await message.reply_text("\n".join(lines))

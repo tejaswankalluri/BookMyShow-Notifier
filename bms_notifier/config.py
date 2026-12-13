@@ -15,7 +15,14 @@ class Settings:
     bms_region_code: str = "HYD"
     bms_region_slug: str = "hyderabad"
     bms_impersonate: str = "chrome"
+    bms_impersonate_fallbacks: tuple[str, ...] = ("firefox", "safari")
+    bms_challenge_cooldown_seconds: float = 300.0
     bms_timeout_seconds: float = 20.0
+
+    # Liveness heartbeat for the Docker HEALTHCHECK (see healthcheck.py).
+    heartbeat_path: Path = Path("/tmp/bookmyshow-bot-heartbeat")
+    heartbeat_interval_seconds: int = 30
+    heartbeat_max_age_seconds: float = 180.0
 
     # Scheduler (replaces EventBridge crons in serverless.yml).
     remainder_interval_seconds: int = 120
@@ -36,7 +43,22 @@ class Settings:
             bms_region_code=os.environ.get("BMS_REGION_CODE", "HYD"),
             bms_region_slug=os.environ.get("BMS_REGION_SLUG", "hyderabad"),
             bms_impersonate=os.environ.get("BMS_IMPERSONATE", "chrome"),
+            bms_impersonate_fallbacks=tuple(
+                p.strip()
+                for p in os.environ.get("BMS_IMPERSONATE_FALLBACKS", "firefox,safari").split(",")
+                if p.strip()
+            ),
+            bms_challenge_cooldown_seconds=float(
+                os.environ.get("BMS_CHALLENGE_COOLDOWN_SECONDS", "300")
+            ),
             bms_timeout_seconds=float(os.environ.get("BMS_TIMEOUT_SECONDS", "20")),
+            heartbeat_path=Path(
+                os.environ.get("HEARTBEAT_PATH", "/tmp/bookmyshow-bot-heartbeat")
+            ),
+            heartbeat_interval_seconds=int(os.environ.get("HEARTBEAT_INTERVAL_SECONDS", "30")),
+            heartbeat_max_age_seconds=float(
+                os.environ.get("HEARTBEAT_MAX_AGE_SECONDS", "180")
+            ),
             remainder_interval_seconds=int(
                 os.environ.get("REMAINDER_INTERVAL_SECONDS", "120")
             ),

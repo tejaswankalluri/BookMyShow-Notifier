@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from bms_notifier.telegram.handlers import parse_enroll
+from bms_notifier.telegram.handlers import EnrollSpec, parse_enroll
 
 TODAY = date(2026, 12, 13)
 
@@ -17,19 +17,34 @@ def err(text: str, today: date = TODAY) -> str:
 
 def test_valid() -> None:
     result = parse_enroll(f"/enroll ET00310790 PVKC {fmt(TODAY + timedelta(days=2))}", TODAY)
-    assert result == ("ET00310790", "PVKC", TODAY + timedelta(days=2))
+    assert result == EnrollSpec("ET00310790", "PVKC", TODAY + timedelta(days=2))
 
 
 def test_today_and_day7_allowed() -> None:
-    assert isinstance(parse_enroll(f"/enroll ET1 PVKC {fmt(TODAY)}", TODAY), tuple)
+    assert isinstance(parse_enroll(f"/enroll ET1 PVKC {fmt(TODAY)}", TODAY), EnrollSpec)
     assert isinstance(
-        parse_enroll(f"/enroll ET1 PVKC {fmt(TODAY + timedelta(days=7))}", TODAY), tuple
+        parse_enroll(f"/enroll ET1 PVKC {fmt(TODAY + timedelta(days=7))}", TODAY), EnrollSpec
     )
 
 
 def test_wrong_arg_count() -> None:
     assert err("/enroll ET1 PVKC").startswith("Invalid Input")
-    assert err("/enroll ET1 PVKC 13-12-2026 extra").startswith("Invalid Input")
+    assert err("/enroll ET1 PVKC 13-12-2026 extra").startswith("Invalid option")
+
+
+def test_seat_preferences() -> None:
+    result = parse_enroll("/enroll ET1 PRHN 14-12-2026 seats:2 cat:gold", TODAY)
+    assert result == EnrollSpec("ET1", "PRHN", date(2026, 12, 14), 2, "GOLD")
+    result = parse_enroll("/enroll ET1 PRHN 14-12-2026 cat:SILVER", TODAY)
+    assert isinstance(result, EnrollSpec)
+    assert result.seat_category == "SILVER" and result.min_adjacent_seats == 0
+
+
+def test_bad_seat_preferences() -> None:
+    assert err("/enroll ET1 PRHN 14-12-2026 seats:0").startswith("Invalid seats")
+    assert err("/enroll ET1 PRHN 14-12-2026 seats:x").startswith("Invalid seats")
+    assert err("/enroll ET1 PRHN 14-12-2026 cat:").startswith("Invalid cat")
+    assert err("/enroll ET1 PRHN 14-12-2026 foo:1").startswith("Invalid option")
 
 
 def test_bad_movie_code() -> None:

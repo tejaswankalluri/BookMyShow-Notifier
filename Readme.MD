@@ -26,10 +26,10 @@ Telegram bot: [@notifymyshowbot](https://t.me/notifymyshowbot)
 | Command | Description |
 |---|---|
 | `/start` | Show available commands |
-| `/enroll <movie_code> <venue_code> <DD-MM-YYYY>` | Notify me when this movie is listed at this venue on this date. Date must be within 7 days. Example: `/enroll ET00310790 PVKC 22-04-2021` |
+| `/enroll <movie_code> <venue_code> <DD-MM-YYYY> [seats:N] [cat:NAME]` | Notify me when this movie is listed at this venue on this date. Date must be within 7 days. Optional `seats:N` = only alert when N adjacent seats are available; `cat:NAME` = only seats in that category (enrollment keeps watching until preferences are met). Example: `/enroll ET00310790 PVKC 22-04-2021 seats:2 cat:GOLD` |
 | `/wl` | Show your waiting list, with the enrollment id (`#<id>`) of each entry |
 | `/delete <id>` (alias `/cancel`) | Remove an enrollment by id, e.g. `/delete 4` |
-| `/seats <movie_code> <venue_code> <DD-MM-YYYY>` | Seat availability per showtime for a listed movie (available/total + per-category counts) |
+| `/seats <movie_code> <venue_code> <DD-MM-YYYY> [HH:MM]` | Seat availability per showtime (available/total + per-category counts); with a time (e.g. `11:00`, `14:00`) sends a seat-layout **PNG photo** for that show (🟩 available · ⬛ booked · 🟧 unknown; rendered at 2× on the layout's fixed slot grid — aisles/spacer rows preserved — for crisp pinch-zoom), falling back to a text map if rendering fails |
 | `/venue` | List available venue codes (Hyderabad) |
 
 Movie codes are in the movie page URL, e.g.
@@ -51,8 +51,13 @@ Movie codes are in the movie page URL, e.g.
    Prasads Multiplex: Hyderabad (PRHN) on 14 Dec 2026
    Showtimes:
    11:00 AM (SCREEN 2): 345 seats available
+   🎟 https://in.bookmyshow.com/movies/hyderabad/seat-layout/ET00526528/PRHN/260233/20261214
    02:00 PM (SCREEN 2): 328 seats available
+   🎟 https://in.bookmyshow.com/movies/hyderabad/seat-layout/ET00526528/PRHN/260234/20261214
    ```
+
+   Each showtime links straight to its seat-selection page; `/seats` shows
+   the same per-show links (and in the seat-map photo caption).
 
    Seat counts come from the `GETSEATLAYOUT` seat service
    (`services-in.bookmyshow.com/doTrans.aspx`), decrypted by
@@ -100,6 +105,9 @@ uv run python -m bms_notifier
 | `DATABASE_PATH` | `data/bookmyshow.db` (Docker: `/data/bookmyshow.db`) | SQLite file |
 | `BMS_REGION_CODE` / `BMS_REGION_SLUG` | `HYD` / `hyderabad` | BookMyShow region |
 | `BMS_IMPERSONATE` | `chrome` | `curl_cffi` fingerprint target |
+| `BMS_IMPERSONATE_FALLBACKS` | `firefox,safari` | Targets tried in order when the primary is Cloudflare-challenged |
+| `BMS_CHALLENGE_COOLDOWN_SECONDS` | `300` | Pause after all targets are challenged |
+| `HEARTBEAT_PATH` | `/tmp/bookmyshow-bot-heartbeat` | Liveness file for the Docker healthcheck |
 | `BMS_TIMEOUT_SECONDS` | `20` | BookMyShow request timeout |
 | `REMAINDER_INTERVAL_SECONDS` | `120` | How often enrollments are checked |
 | `REMAINDER_CONCURRENCY` | `5` | Parallel BookMyShow checks |

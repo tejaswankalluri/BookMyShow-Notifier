@@ -49,6 +49,42 @@ async def test_delete_for_chat_scoped(repo: RequestRepository) -> None:
     assert await repo.delete_for_chat(row_id, chat_id=1) is None
 
 
+async def test_seat_preferences_roundtrip(repo: RequestRepository) -> None:
+    await repo.create(1, "ET001", "PRHN", TODAY, min_adjacent_seats=2, seat_category="GOLD")
+    assert await repo.exists(1, "ET001", "PRHN", TODAY, 2, "GOLD")
+    assert not await repo.exists(1, "ET001", "PRHN", TODAY)  # different prefs
+    row = (await repo.list_all())[0]
+    assert row.min_adjacent_seats == 2
+    assert row.seat_category == "GOLD"
+    assert row.has_seat_preferences
+    assert row.preference_label() == "seats:2 cat:GOLD"
+
+
+async def test_init_migrates_old_schema(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "old.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " chat_id INTEGER NOT NULL, movie_code TEXT NOT NULL, venue_code TEXT NOT NULL,"
+        " date TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))"
+    )
+    conn.execute(
+        "INSERT INTO requests (chat_id, movie_code, venue_code, date)"
+        " VALUES (9, 'ETOLD', 'PRHN', '2026-12-20')"
+    )
+    conn.commit()
+    conn.close()
+
+    repo = RequestRepository(db_path)
+    await repo.init()
+    rows = await repo.list_all()
+    assert [(r.movie_code, r.min_adjacent_seats, r.seat_category) for r in rows] == [
+        ("ETOLD", 0, "")
+    ]
+
+
 async def test_delete_before_only_expired(repo: RequestRepository) -> None:
     await repo.create(1, "ET001", "PRHN", TODAY - timedelta(days=1))
     await repo.create(1, "ET002", "PRHN", TODAY)
