@@ -1,0 +1,244 @@
+{
+ "ShowDetails": [
+  {
+   "Date": "20261214",
+   "Venues": {
+    "VenueCode": "PRHN",
+    "VenueName": "Prasads Multiplex: Hyderabad"
+   },
+   "Event": [
+    {
+     "EventTitle": "Idupu Kayitham",
+     "EventDuration": "161",
+     "ChildEvents": [
+      {
+       "Event_strIsDefault": "Y",
+       "EventSyn": "",
+       "EventRAT": "0",
+       "EventSEQ": "50",
+       "EventTrailer": "https://www.youtube.com/watch?v=3D5ZGFE7LQM",
+       "EventName": "Idupu Kayitham - Telugu",
+       "EventGenre": {
+        "Comedy": [],
+        "Drama": [],
+        "Family": [],
+        "GenreMeta": [],
+        "Romantic": []
+       },
+       "ApplicableTimeFilters": [
+        "tf1",
+        "tf2",
+        "tf3",
+        "tf4"
+       ],
+       "EventCensor": "UA16+",
+       "EventGroup": "EG00527627",
+       "EventCode": "ET00526528",
+       "EventImageCode": "idupu-kayitham-et00526528-1796300439",
+       "EventDimension": "2D",
+       "ShowTimes": [
+        {
+         "SessionId": "260233",
+         "ShowTime": "11:00 AM",
+         "AvailStatus": "3"
+        },
+        {
+         "SessionId": "260234",
+         "ShowTime": "02:00 PM",
+         "AvailStatus": "3"
+        },
+        {
+         "SessionId": "260235",
+         "ShowTime": "05:00 PM",
+         "AvailStatus": "3"
+        },
+        {
+         "SessionId": "260236",
+         "ShowTime": "08:00 PM",
+         "AvailStatus": "3"
+        },
+        {
+         "SessionId": "260237",
+         "ShowTime": "11:00 PM",
+         "AvailStatus": "3"
+        }
+       ],
+       "IsMovieClubEnabled": "N",
+       "EventIsAtmosEnabled": "N",
+       "Event_strPopUpDesc": "",
+       "EventLanguage": "Telugu",
+       "EventUrl": "idupu-kayitham",
+       "ApplicablePriceFilters": [
+        "pf2"
+       ]
+      }
+     ],
+     "EventSynopsis": "",
+     "EventGenre": "Comedy,Drama,Family,Romantic",
+     "ApplicablePriceFilters": [
+      "pf2"
+     ],
+     "ApplicableTimeFilters": [
+      "tf1",
+      "tf2",
+      "tf3",
+      "tf4"
+     ],
+     "EventCensor": "",
+     "EventGroup": "EG00527627"
+    },
+    {
+     "EventTitle": "Vrushakarma",
+     "EventDuration": "170",
+     "ChildEvents": [
+      {
+       "Event_strIsDefault": "Y",
+       "EventSyn": "",
+       "EventRAT": "0",
+       "EventSEQ": "50",
+       "EventTrailer": "https://www.youtube.com/watch?v=R3AzRsIqxb0",
+       "EventName": "Vrushakarma - Telugu",
+       "EventGenre": {
+        "Adventure": [],
+        "Fantasy": [],
+        "GenreMeta": [],
+        "Supernatural": [],
+        "Thriller": []
+       },
+       "ApplicableTimeFilters": [
+        "tf1",
+        "tf2",
+        "tf3",
+        "tf4"
+       ],
+       "EventCensor": "UA16+",
+       "EventGroup": "EG00469786",
+       "EventCode": "ET00472260",
+       "EventImageCode": "vrushakarma-et00472260-1792574134",
+       "EventDimension": "2D",
+       "ShowTimes": [
+        {
+         "SessionId": "260171",
+         "ShowTime": "11:00 AM",
+         "AvailStatus": "3"
+        },
+        {
+         "SessionId": "260172",
+         "ShowTime": "02:05 PM",
+         "AvailStatus": "3"
+        },
+        {
+         "SessionId": "260178",
+         "ShowTime": "05:05 PM",
+         "AvailStatus": "3"
+        },
+        {
+         "SessionId": "260174",
+         "ShowTime": "07:55 PM",
+         "AvailStatus": "3"
+        },
+        {
+         "SessionId": "260175",
+         "ShowTime": "11:05 PM",
+         "AvailStatus": "3"
+        }
+       ],
+       "IsMovieClubEnabled": "N",
+       "EventIsAtmosEnabled": "N",
+       "Event_strPopUpDesc": "",
+       "EventLanguage": "Telugu",
+       "EventUrl": "vrushakarma",
+       "ApplicablePriceFilters": [
+        "pf3"
+       ]
+      }
+     ],
+     "EventSynopsis": "",
+     "EventGenre": "Adventure,Fantasy,Supernatural,Thriller",
+     "ApplicablePriceFilters": [
+      "pf3"
+     ],
+     "ApplicableTimeFilters": [
+      "tf1",
+      "tf2",
+      "tf3",
+      "tf4"
+     ],
+     "EventCensor": "",
+     "EventGroup": "EG00469786"
+    },
+    {
+     "EventTitle": "AOT - Aakasamlo Oka Tara",
+     "EventDuration": "159",
+     "ChildEvents": [
+      {
+       "Event_strIsDefault": "Y",
+       "EventSyn": "",
+       "EventRAT": "0",
+       "EventSEQ": "50",
+       "EventTrailer": "https://www.youtube.com/watch?v=hXPXHfgHvzU",
+       "EventName": "AOT - Aakasamlo Oka Tara - Telugu",
+       "EventGenre": {
+        "Drama": [],
+        "GenreMeta": [],
+        "Romantic": []
+       },
+       "ApplicableTimeFilters": [
+        "tf1",
+        "tf2",
+        "tf4"
+       ],
+       "EventCensor": "UA13+",
+       "EventGroup": "EG00479817",
+       "EventCode": "ET00482388",
+       "EventImageCode": "aot--aakasamlo-oka-tara-et00482388-1795410463",
+       "EventDimension": "2D",
+       "ShowTimes": [
+        {
+         "SessionId": "260176",
+         "ShowTime": "11:10 AM",
+         "AvailStatus": "3"
+        },
+        {
+         "SessionId": "260177",
+         "ShowTime": "02:05 PM",
+         "AvailStatus": "3"
+        },
+        {
+         "SessionId": "260179",
+         "ShowTime": "08:15 PM",
+         "AvailStatus": "3"
+        },
+        {
+         "SessionId": "260180",
+         "ShowTime": "11:15 PM",
+         "AvailStatus": "3"
+        }
+       ],
+       "IsMovieClubEnabled": "N",
+       "EventIsAtmosEnabled": "N",
+       "Event_strPopUpDesc": "",
+       "EventLanguage": "Telugu",
+       "EventUrl": "aot-aakasamlo-oka-tara",
+       "ApplicablePriceFilters": [
+        "pf2"
+       ]
+      }
+     ],
+     "EventSynopsis": "",
+     "EventGenre": "Drama,Romantic",
+     "ApplicablePriceFilters": [
+      "pf2"
+     ],
+     "ApplicableTimeFilters": [
+      "tf1",
+      "tf2",
+      "tf4"
+     ],
+     "EventCensor": "",
+     "EventGroup": "EG00479817"
+    }
+   ]
+  }
+ ]
+}

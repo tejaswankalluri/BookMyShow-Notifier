@@ -1,52 +1,138 @@
 # BookMyShow-Notifier
 
-BookMyShow Notifier is a Telegram Bot helps users to get notified when movie tickets are listed.
+BookMyShow Notifier is a Telegram Bot that helps users get notified when movie tickets are listed.
 
 ![Main screen](https://raw.githubusercontent.com/tejaswankalluri/BookMyShow-Notifier/main/docs/screen.png)
 
-link to telgram bot [@notifymyshowbot](https://t.me/notifymyshowbot)
+Telegram bot: [@notifymyshowbot](https://t.me/notifymyshowbot)
 
 ## Technology
 
-- Node js serverless
-- AWS lamda
-- serverless-puppeter
-- Telegram Bot Api
+- Python 3.12 (managed with [uv](https://docs.astral.sh/uv/))
+- `python-telegram-bot` — long polling (no public webhook/HTTPS needed)
+- `curl-cffi` — browser-fingerprint transport for the BookMyShow API
+  (replaces the old headless-Chromium Puppeteer scraper)
+- SQLite (via `aiosqlite`) — replaces Prisma/MongoDB
+- APScheduler — in-process jobs replacing the Lambda/EventBridge crons
+- Docker / Docker Compose for VM deployment
 
-## Strucutre
+> This is a rewrite of the previous Node.js + AWS Lambda implementation
+> (`handler.js`, `serverless.yml`, Prisma, `puppeter/`), which has been removed.
+> The bot is now a single long-running container: outbound Telegram polling
+> plus outbound BookMyShow API calls, nothing inbound.
 
-- This project is divide in two parts api-server, and puppeter for webscraping.
+## Commands
 
-## Installation
+| Command | Description |
+|---|---|
+| `/start` | Show available commands |
+| `/enroll <movie_code> <venue_code> <DD-MM-YYYY>` | Notify me when this movie is listed at this venue on this date. Date must be within 7 days. Example: `/enroll ET00310790 PVKC 22-04-2021` |
+| `/wl` | Show your waiting list, with the enrollment id (`#<id>`) of each entry |
+| `/delete <id>` (alias `/cancel`) | Remove an enrollment by id, e.g. `/delete 4` |
+| `/seats <movie_code> <venue_code> <DD-MM-YYYY>` | Seat availability per showtime for a listed movie (available/total + per-category counts) |
+| `/venue` | List available venue codes (Hyderabad) |
 
-- Create bot using botFather [@BotFather](https://t.me/BotFather)
-- Set bottoken at env.js
-- Create .env
-  - ```
-    DATABASE_URL="mongodb+srv://USERNAME:PASSWORD@URL/DBNAME?retryWrites=true&w=majority"
-    ```
-- ```bash
-    npm i -g yarn
-  ```
-- ```bash
-    yarn install
-  ```
-- ```bash
-    npm run dev
-  ```
+Movie codes are in the movie page URL, e.g.
+`https://in.bookmyshow.com/kochi/movies/spider-man-no-way-home/ET00310790`.
 
-### Deploy
+## How it works
 
-- Create a aws account, and create a AMI user
-- Install serverless global
-  - ```bash
-      npm run dev
-    ```
-- Connect AMI User to serverless
-  - ```bash
-      serverless config credentials \
-      --provider aws \
-      --key 1234 \
-      --secret 5678 \
-      --profile aws-profile
-    ```
+1. `/enroll` stores `(chat_id, movie_code, venue_code, date)` in SQLite.
+2. Every `REMAINDER_INTERVAL_SECONDS` (default 120 s) the remainder job calls
+   the BookMyShow v3 venue API
+   (`/api/v3/mobile/showtimes/byvenue`) directly via `curl_cffi` for each
+   enrollment and checks whether the movie code is listed.
+3. On a match it sends a Telegram message and deletes the enrollment. The
+   message is enriched from the same payload — movie title, language/dimension,
+   venue name and showtimes — e.g.:
+
+   ```
+   🎬 Idupu Kayitham (ET00526528) — Telugu · 2D tickets are open!
+   Prasads Multiplex: Hyderabad (PRHN) on 14 Dec 2026
+   Showtimes:
+   11:00 AM (SCREEN 2): 345 seats available
+   02:00 PM (SCREEN 2): 328 seats available
+   ```
+
+   Seat counts come from the `GETSEATLAYOUT` seat service
+   (`services-in.bookmyshow.com/doTrans.aspx`), decrypted by
+   `services/seat_decoder.py`; the same data backs the `/seats` command.
+   Seat lookups are best-effort — failures degrade to time/screen only.
+
+   `/wl` likewise enriches listed movies live (one schedule lookup per
+   venue+date group) and falls back to bare codes for movies not yet listed.
+   A daily 00:00 UTC job deletes expired enrollments.
+
+## Run on a VM (Docker)
+
+```bash
+git clone <this repo> && cd bookmyshow-bot
+
+cp .env.example .env   # set TELEGRAM_BOT_TOKEN (from @BotFather)
+docker compose up -d --build
+docker compose logs -f bot
+```
+
+Data persists in the `bookmyshow-data` Docker volume (`/data/bookmyshow.db`).
+
+Before first start: **stop the old setup** (`serverless remove`) — Telegram
+allows only one consumer per bot; polling against a bot that still has the
+Lambda webhook active fails with `409 Conflict`. Also rotate the bot token if
+the old `env.js` token was ever committed (it was) via @BotFather → `/revoke`,
+then update `.env`.
+
+## Local development (uv)
+
+```bash
+uv sync --group dev
+uv run pytest
+uv run ruff check bms_notifier tests
+
+cp .env.example .env   # set TELEGRAM_BOT_TOKEN + DATABASE_PATH=data/bookmyshow.db
+uv run python -m bms_notifier
+```
+
+## Configuration (.env)
+
+| Variable | Default | Description |
+|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | — (required) | Bot token from @BotFather |
+| `DATABASE_PATH` | `data/bookmyshow.db` (Docker: `/data/bookmyshow.db`) | SQLite file |
+| `BMS_REGION_CODE` / `BMS_REGION_SLUG` | `HYD` / `hyderabad` | BookMyShow region |
+| `BMS_IMPERSONATE` | `chrome` | `curl_cffi` fingerprint target |
+| `BMS_TIMEOUT_SECONDS` | `20` | BookMyShow request timeout |
+| `REMAINDER_INTERVAL_SECONDS` | `120` | How often enrollments are checked |
+| `REMAINDER_CONCURRENCY` | `5` | Parallel BookMyShow checks |
+| `LOG_LEVEL` | `INFO` | Logging level |
+
+## Project layout
+
+```
+bms_notifier/
+  main.py               entrypoint: polling + scheduler lifecycle
+  config.py             env-based settings
+  venues.py             Hyderabad venue list for /venue
+  db/repository.py      SQLite storage for enrollments
+  services/
+    bms_client.py       curl_cffi BookMyShow v3 client + response parsing
+    notify.py           remainder + cleanup jobs
+  telegram/handlers.py  /start /enroll /wl /venue
+  scheduler.py          APScheduler wiring
+tests/                  pytest suite (fixtures include a real BMS payload)
+Dockerfile              python:3.12-slim + uv, non-root, /data volume
+docker-compose.yml      single `bot` service
+```
+
+## Deliberate behaviour changes vs the Node version
+
+- **Validation window:** `/enroll` accepts today … today+7 by calendar date
+  (the old `moment().isBetween(now, now+7d)` rejected same-day dates because
+  the parsed date is midnight, i.e. in the past).
+- **Daily cleanup actually deletes:** rows with `date < today` are removed
+  (the old job compared a `YYYY-MM-DD` string to a DateTime field).
+- **Error text:** invalid-input replies say `/enroll` (the old text said `/reg`).
+- **BookMyShow API:** v3 endpoint with `x-app-code: WEBV2` + region headers and
+  `curl_cffi` impersonation, replacing v2 (`appCode=MOBAND2`) behind Puppeteer.
+  Response parsing (`ShowDetails[0].Event[].ChildEvents[].EventCode`) is unchanged.
+- **Database:** SQLite on a Docker volume instead of MongoDB Atlas.
+  Pending enrollments from the old deployment are not carried over.

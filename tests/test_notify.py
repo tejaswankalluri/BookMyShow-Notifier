@@ -1,0 +1,81 @@
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+
+from bms_notifier.db.repository import RequestRepository
+from bms_notifier.services.bms_client import MovieListing, ShowInfo, VenueSchedule
+from bms_notifier.services.notify import daily_cleanup, remainder_job
+from bms_notifier.services.seat_decoder import SeatSummary
+
+TODAY = date(2026, 12, 13)
+
+
+class FakeBms:
+    def __init__(self, available: set[str]) -> None:
+        self.available = available
+
+    async def fetch_schedule(self, venue_code: str, show_date: date) -> VenueSchedule | None:
+        movies = tuple(
+            MovieListing(
+                event_code=code,
+                title=f"Movie {code}",
+                language="Telugu",
+                dimension="2D",
+                show_times=("11:00 AM", "02:00 PM"),
+                shows=(
+                    ShowInfo(time="11:00 AM", session_id="s1", screen="SCREEN 2"),
+                    ShowInfo(time="02:00 PM", session_id="s2", screen="SCREEN 1"),
+                ),
+            )
+            for code in sorted(self.available)
+        )
+        return VenueSchedule(venue_name="Prasads Multiplex: Hyderabad", movies=movies)
+
+    async def fetch_seat_summaries(self, listing, venue_code: str):
+        summary = SeatSummary(total=10, available=3, by_category={"GOLD": 3})
+        return {show.session_id: summary for show in listing.shows}
+
+
+@pytest.fixture
+async def repo(tmp_path: Path) -> RequestRepository:
+    r = RequestRepository(tmp_path / "test.db")
+    await r.init()
+    return r
+
+
+async def test_remainder_notifies_and_deletes_match(repo: RequestRepository) -> None:
+    await repo.create(42, "ET_MATCH", "PRHN", TODAY)
+    await repo.create(42, "ET_LATER", "PRHN", TODAY)
+    sent: list[tuple[int, str]] = []
+
+    async def send(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    notified = await remainder_job(repo, FakeBms({"ET_MATCH"}), send)  # type: ignore[arg-type]
+    assert notified == 1
+    assert sent == [(
+        42,
+        "🎬 Movie ET_MATCH (ET_MATCH) — Telugu · 2D tickets are open!\n"
+        "Prasads Multiplex: Hyderabad (PRHN) on 13 Dec 2026\n"
+        "Showtimes:\n"
+        "11:00 AM (SCREEN 2): 3 seats available\n"
+        "02:00 PM (SCREEN 1): 3 seats available",
+    )]
+    remaining = await repo.list_all()
+    assert [r.movie_code for r in remaining] == ["ET_LATER"]
+
+
+async def test_remainder_no_rows(repo: RequestRepository) -> None:
+    async def send(chat_id: int, text: str) -> None:
+        raise AssertionError("must not send")
+
+    assert await remainder_job(repo, FakeBms(set()), send) == 0  # type: ignore[arg-type]
+
+
+async def test_daily_cleanup_removes_expired_only(repo: RequestRepository) -> None:
+    await repo.create(1, "ET_OLD", "PRHN", TODAY - timedelta(days=2))
+    await repo.create(1, "ET_TODAY", "PRHN", TODAY)
+    deleted = await daily_cleanup(repo, today=TODAY)
+    assert deleted == 1
+    assert [r.movie_code for r in await repo.list_all()] == ["ET_TODAY"]

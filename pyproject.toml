@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bookmyshow-bot"
+version = "1.0.0"
+description = "Telegram notifier for BookMyShow ticket openings (Python rewrite of the Node/AWS Lambda bot)"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "aiosqlite>=0.20,<1",
+    # Pinned to the version proven in the /tmp/opencode curl_cffi spike.
+    "curl-cffi==0.17.1",
+    "python-telegram-bot>=21.10,<23",
+    "APScheduler>=3.10,<4",
+    "cryptography>=44,<47",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<10",
+    "pytest-asyncio>=0.25,<2",
+    "ruff>=0.9,<1",
+]
+
+[project.scripts]
+bookmyshow-bot = "bms_notifier.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["bms_notifier"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

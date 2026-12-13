@@ -1,0 +1,24 @@
+name: bookmyshow-bot
+
+services:
+  bot:
+    build:
+      context: .
+    image: bookmyshow-bot:local
+    container_name: bookmyshow-bot
+    init: true
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_PATH: /data/bookmyshow.db
+    volumes:
+      - bookmyshow-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+volumes:
+  bookmyshow-data:
