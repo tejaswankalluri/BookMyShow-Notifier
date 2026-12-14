@@ -218,7 +218,55 @@ async def test_waiting_list_enriched_with_listing(repo: RequestRepository) -> No
     text = message.replies[0]
     assert f"#{row_id} Idupu Kayitham (ET00526528) — Telugu · 2D" in text
     assert "Prasads Multiplex: Hyderabad (PRHN) on 14 Dec 2026" in text
-    assert "Showtimes: 11:00 AM, 02:00 PM" in text
+    assert "Shows: 11:00 AM, 02:00 PM" in text
+
+
+async def test_waiting_list_filters_and_tags(repo: RequestRepository) -> None:
+    from bms_notifier.services.bms_client import MovieListing, ShowInfo, VenueSchedule
+
+    schedule = VenueSchedule(
+        venue_name="ALLU Cinemas: Kokapet",
+        movies=(
+            MovieListing(
+                event_code="ET00526401",
+                title="Dune: Part Three",
+                language="English",
+                dimension="DOLBY CINEMA 2D",
+                shows=(
+                    ShowInfo(time="12:55 PM", session_id="8030", screen="SCREEN 1",
+                             attributes="DOLBY CINEMA"),
+                    ShowInfo(time="11:10 PM", session_id="8033", screen="SCREEN 1",
+                             attributes="DOLBY CINEMA"),
+                ),
+            ),
+        ),
+    )
+    row_id = await repo.create(
+        7, "ET00526401", "ALUC", date(2026, 12, 20),
+        watch_unblock=True, screen_preference="Dolby Cinema",
+        time_preference="12:55",
+    )
+    await repo.mark_opening_alerted(row_id)
+    update, message = make_update("/wl")
+    await waiting_list(update, make_context(repo, FakeBms(schedule)))  # type: ignore[arg-type]
+    text = message.replies[0]
+    assert f"#{row_id} Dune: Part Three (ET00526401)" in text
+    assert "[screen:Dolby Cinema, time:12:55, 🔓 unblock watch]" in text
+    assert "Watching for seat releases" in text
+    assert "12:55 PM (DOLBY CINEMA)" in text
+    assert "11:10 PM" not in text  # filtered out by time:
+    assert "• 12:55 PM" in text
+
+
+async def test_waiting_list_paginates(repo: RequestRepository) -> None:
+    from bms_notifier.telegram.handlers import format_waiting_list_messages
+
+    for i in range(90):
+        await repo.create(7, f"ET{i:08d}", "PRHN", date(2026, 12, 14))
+    rows = await repo.list_for_chat(7)
+    messages = format_waiting_list_messages(rows, {})
+    assert len(messages) > 1
+    assert all(len(m) <= 4000 for m in messages)
 
 
 async def test_seats_command_shows_availability(repo: RequestRepository) -> None:

@@ -21,9 +21,11 @@ from telegram.ext import ContextTypes
 
 from ..db.repository import RequestRepository, RequestRow
 from ..services.bms_client import VenueSchedule, build_booking_url, format_show_line
+from ..services.screen_match import filter_shows
 from ..services.seat_decoder import SeatSummary
 from ..services.seat_image import render_seat_layout_png
 from ..services.seat_map import format_seat_map
+from ..services.time_match import filter_shows_by_time
 from ..venues import VENUE_MESSAGES, VENUE_NAMES
 
 log = logging.getLogger(__name__)
@@ -270,7 +272,8 @@ async def waiting_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         log.exception("waiting list failed chat_id=%s", chat_id)
         return
     schedules = await _fetch_schedules(context, rows)
-    await message.reply_text(format_waiting_list(rows, schedules))
+    for chunk in format_waiting_list_messages(rows, schedules):
+        await message.reply_text(chunk)
 
 
 async def _fetch_schedules(
@@ -298,42 +301,114 @@ async def _fetch_schedules(
     return schedules
 
 
+def _format_waiting_list_entry(
+    r: RequestRow, schedule: VenueSchedule | None
+) -> str:
+    """One /wl entry: title, preference tags, watch state, matching shows only."""
+    listing = schedule.find(r.movie_code) if schedule else None
+    venue_name = (
+        (schedule.venue_name if schedule else "")
+        or VENUE_NAMES.get(r.venue_code)
+        or ""
+    )
+    venue = f"{venue_name} ({r.venue_code})" if venue_name else r.venue_code
+    when = r.date.strftime("%d %b %Y")
+
+    tags: list[str] = []
+    if r.min_adjacent_seats > 0:
+        tags.append(f"seats:{r.min_adjacent_seats}")
+    if r.seat_category:
+        tags.append(f"cat:{r.seat_category}")
+    if r.screen_preference:
+        tags.append(f"screen:{r.screen_preference}")
+    if r.time_preference:
+        tags.append(f"time:{r.time_preference}")
+    if r.watch_unblock:
+        tags.append("🔓 unblock watch")
+    tag_text = f" [{', '.join(tags)}]" if tags else ""
+
+    if r.watch_unblock and r.opening_alerted:
+        state = "Watching for seat releases"
+    elif r.watch_unblock:
+        state = "Waiting for booking to open (then watching for releases)"
+    elif listing is not None:
+        state = "Watching"
+    else:
+        state = "Waiting for listing"
+
+    if listing is not None and listing.title:
+        heading = f"{listing.title} ({r.movie_code})"
+        if listing.subtitle:
+            heading += f" — {listing.subtitle}"
+        lines = [f"#{r.id} {heading} at {venue} on {when}{tag_text}", f"   {state}"]
+        shows = filter_shows(listing.shows, listing, r.screen_preference)
+        shows = filter_shows_by_time(shows, r.time_preference)
+        if listing.shows and not shows and (r.screen_preference or r.time_preference):
+            lines.append("   Shows: none matching your filters yet")
+        elif shows:
+            lines.append("   Shows:")
+            for show in shows:
+                label = show.time
+                detail = show.attributes or show.screen
+                if detail:
+                    label += f" ({detail})"
+                lines.append(f"   • {label}")
+        elif listing.show_times:
+            lines.append(f"   Shows: {', '.join(listing.show_times)}")
+        return "\n".join(lines)
+    return f"#{r.id} {r.movie_code} at {venue} on {when}{tag_text}\n   {state}"
+
+
 def format_waiting_list(
     rows: list[RequestRow],
     schedules: dict[tuple[str, date], VenueSchedule | None] | None = None,
 ) -> str:
     """Human-readable /wl output (was a raw JSON dump in the Node version).
 
-    When the live BMS schedule knows the movie, show its title/language/
-    dimension and showtimes; otherwise fall back to the enrolled codes.
+    Entries show every active preference (seats/cat/screen/time/unblock),
+    the watch state, and only the showtimes matching the enrollment's
+    screen/time filters. Use format_waiting_list_messages() for sending
+    (it paginates under Telegram's 4096-char limit).
     """
     if not rows:
         return "Your waiting list is empty."
-    lines = ["Your waiting list:"]
-    for r in rows:
-        schedule = (schedules or {}).get((r.venue_code, r.date))
-        listing = schedule.find(r.movie_code) if schedule else None
-        venue_name = (
-            (schedule.venue_name if schedule else "")
-            or VENUE_NAMES.get(r.venue_code)
-            or ""
-        )
-        venue = f"{venue_name} ({r.venue_code})" if venue_name else r.venue_code
-        when = r.date.strftime("%d %b %Y")
-        prefs = f" [{r.preference_label()}]" if r.has_seat_preferences else ""
-        # Lead with the enrollment id so /delete <id> can reference it.
-        if listing is not None and listing.title:
-            heading = f"{listing.title} ({r.movie_code})"
-            if listing.subtitle:
-                heading += f" — {listing.subtitle}"
-            line = f"#{r.id} {heading} at {venue} on {when}{prefs}"
-            if listing.show_times:
-                line += f"\n   Showtimes: {', '.join(listing.show_times)}"
-            lines.append(line)
+    blocks = [
+        _format_waiting_list_entry(r, (schedules or {}).get((r.venue_code, r.date)))
+        for r in rows
+    ]
+    return "Your waiting list:\n\n" + "\n\n".join(blocks) + "\n\nRemove one with /delete <id>"
+
+
+def format_waiting_list_messages(
+    rows: list[RequestRow],
+    schedules: dict[tuple[str, date], VenueSchedule | None] | None = None,
+    limit: int = 4000,
+) -> list[str]:
+    """format_waiting_list() paginated into <=limit-char Telegram messages."""
+    if not rows:
+        return ["Your waiting list is empty."]
+    footer = "Remove one with /delete <id>"
+    header = "Your waiting list:"
+    blocks = [
+        _format_waiting_list_entry(r, (schedules or {}).get((r.venue_code, r.date)))
+        for r in rows
+    ]
+    messages: list[str] = []
+    current = header
+    for block in blocks:
+        candidate = f"{current}\n\n{block}"
+        if len(candidate) > limit and current != header:
+            messages.append(current)
+            current = block
         else:
-            lines.append(f"#{r.id} {r.movie_code} at {venue} on {when}{prefs}")
-    lines.append("\nRemove one with /delete <id>")
-    return "\n".join(lines)
+            current = candidate
+    tail = f"{current}\n\n{footer}"
+    if len(tail) <= limit:
+        messages.append(tail)
+    else:
+        messages.append(current)
+        messages.append(footer)
+    return messages
 
 
 async def delete_enrollment(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
