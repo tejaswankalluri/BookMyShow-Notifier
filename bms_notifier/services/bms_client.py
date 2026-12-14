@@ -54,6 +54,7 @@ class ShowInfo:
     time: str
     session_id: str = ""
     screen: str = ""
+    attributes: str = ""  # screen type label, e.g. "PCX HDR BY BARCO", "BARCO 4K SMART LASER"
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,7 @@ def parse_schedule(payload: Any) -> VenueSchedule | None:
                         time=t,
                         session_id=str(show.get("SessionId") or "").strip(),
                         screen=str(show.get("ScreenName") or "").strip(),
+                        attributes=str(show.get("Attributes") or "").strip(),
                     )
                 )
             times = tuple(dict.fromkeys(s.time for s in shows))

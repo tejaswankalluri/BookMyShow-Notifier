@@ -114,6 +114,53 @@ async def test_remainder_no_rows(repo: RequestRepository) -> None:
     assert await remainder_job(repo, FakeBms(set()), send) == 0  # type: ignore[arg-type]
 
 
+class FakeScreenBms(FakeBms):
+    async def fetch_schedule(self, venue_code: str, show_date: date):
+        from bms_notifier.services.bms_client import MovieListing, ShowInfo, VenueSchedule
+
+        listing = MovieListing(
+            event_code="ET_MATCH",
+            title="Movie ET_MATCH",
+            language="Telugu",
+            dimension="2D",
+            shows=(
+                ShowInfo(
+                    time="11:00 AM", session_id="s1", screen="SCREEN 6",
+                    attributes="PCX Screen",
+                ),
+                ShowInfo(time="02:00 PM", session_id="s2", screen="SCREEN 2", attributes=""),
+            ),
+        )
+        return VenueSchedule(venue_name="Prasads Multiplex: Hyderabad", movies=(listing,))
+
+
+async def test_screen_preference_filters_shows(repo: RequestRepository) -> None:
+    await repo.create(42, "ET_MATCH", "PRHN", TODAY, screen_preference="PCX")
+    sent: list[tuple[int, str]] = []
+
+    async def send(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    notified = await remainder_job(repo, FakeScreenBms({"ET_MATCH"}), send)  # type: ignore[arg-type]
+    assert notified == 1
+    assert "11:00 AM" in sent[0][1]
+    assert "02:00 PM" not in sent[0][1]  # non-PCX show excluded
+    assert "/s1/" in sent[0][1] and "/s2/" not in sent[0][1]
+
+
+async def test_screen_preference_no_match_keeps_watching(repo: RequestRepository) -> None:
+    await repo.create(42, "ET_MATCH", "PRHN", TODAY, screen_preference="IMAX")
+    sent: list[tuple[int, str]] = []
+
+    async def send(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    notified = await remainder_job(repo, FakeScreenBms({"ET_MATCH"}), send)  # type: ignore[arg-type]
+    assert notified == 0
+    assert sent == []
+    assert len(await repo.list_all()) == 1
+
+
 class FakeWatchBms(FakeBms):
     """Watch-aware fake: schedules + layouts for the opening-alert path."""
 

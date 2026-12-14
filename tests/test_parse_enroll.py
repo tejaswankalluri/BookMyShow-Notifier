@@ -49,6 +49,19 @@ def test_watch_unblock_option() -> None:
     assert result.watch_unblock is True and result.min_adjacent_seats == 2
 
 
+def test_screen_option() -> None:
+    result = parse_enroll("/enroll ET1 PRHN 14-12-2026 screen:PCX", TODAY)
+    assert isinstance(result, EnrollSpec)
+    assert result.screen_preference == "PCX"
+    result = parse_enroll("/enroll ET1 PRHN 14-12-2026 screen:hdr-barco seats:2", TODAY)
+    assert isinstance(result, EnrollSpec)
+    assert result.screen_preference == "hdr-barco" and result.min_adjacent_seats == 2
+
+
+def test_bad_screen_option() -> None:
+    assert err("/enroll ET1 PRHN 14-12-2026 screen:").startswith("Invalid screen")
+
+
 def test_bad_watch_option() -> None:
     assert err("/enroll ET1 PRHN 14-12-2026 watch:foo").startswith("Invalid watch")
 

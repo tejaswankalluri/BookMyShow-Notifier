@@ -16,6 +16,7 @@ from datetime import date
 from ..db.repository import RequestRepository, RequestRow
 from ..venues import VENUE_NAMES
 from .bms_client import BmsClient, MovieListing, build_booking_url, format_show_line
+from .screen_match import filter_shows
 from .seat_decoder import SeatSummary
 from .seat_match import SeatMatch, evaluate_show, preference_met
 from .unblock_watch import encode_snapshot
@@ -86,6 +87,24 @@ async def _check_one(
                   row.id, row.movie_code, row.venue_code, row.date, listing is not None)
         if listing is None:
             return False
+
+        # Screen preference: only shows on the requested screen count.
+        wanted_shows = filter_shows(listing.shows, listing, row.screen_preference)
+        if row.screen_preference and not wanted_shows:
+            log.debug(
+                "screen pref unmet id=%s movie=%s venue=%s screen=[%s]; keep watching",
+                row.id, row.movie_code, row.venue_code, row.screen_preference,
+            )
+            return False
+        if wanted_shows != listing.shows:
+            listing = MovieListing(
+                event_code=listing.event_code,
+                title=listing.title,
+                language=listing.language,
+                dimension=listing.dimension,
+                show_times=tuple(dict.fromkeys(s.time for s in wanted_shows)),
+                shows=wanted_shows,
+            )
 
         summaries: dict[str, SeatSummary | None] = {}
         matches: dict[str, SeatMatch] = {}

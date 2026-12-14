@@ -34,8 +34,9 @@ def seat(
 class FakeBms:
     city_slug = "hyderabad"
 
-    def __init__(self, layouts: dict[str, tuple[Seat, ...]]) -> None:
+    def __init__(self, layouts: dict[str, tuple[Seat, ...]], screen: str = "SCREEN 2") -> None:
         self.layouts = layouts
+        self.screen = screen
 
     async def fetch_schedule(self, venue_code: str, show_date: date) -> VenueSchedule:
         listing = MovieListing(
@@ -43,7 +44,7 @@ class FakeBms:
             title="Movie ET1",
             language="Telugu",
             dimension="2D",
-            shows=(ShowInfo(time="11:00 AM", session_id="s1", screen="SCREEN 2"),),
+            shows=(ShowInfo(time="11:00 AM", session_id="s1", screen=self.screen),),
         )
         return VenueSchedule(venue_name="Prasads Multiplex: Hyderabad", movies=(listing,))
 
@@ -148,6 +149,23 @@ async def test_cooldown_suppresses_repeat_release(repo: RequestRepository) -> No
     bms.layouts["s1"] = (seat("K", 1, A), seat("K", 2, A))
     assert await unblock_job(repo, bms, send, alert_cooldown_seconds=600) == 1  # type: ignore[arg-type]
     assert len(sent) == 2
+
+
+async def test_screen_filtered_unblock(repo: RequestRepository) -> None:
+    await repo.create(
+        42, "ET1", "PRHN", TODAY, screen_preference="PCX", watch_unblock=True
+    )
+    sent: list[tuple[int, str]] = []
+
+    async def send(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    # Show is on SCREEN 2 (not PCX): baseline only, never alerts
+    bms = FakeBms({"s1": (seat("K", 1, X),)}, screen="SCREEN 2")
+    await unblock_job(repo, bms, send)  # type: ignore[arg-type]
+    bms.layouts["s1"] = (seat("K", 1, A),)
+    assert await unblock_job(repo, bms, send) == 0  # type: ignore[arg-type]
+    assert sent == []
 
 
 async def test_category_filtered_unblock(repo: RequestRepository) -> None:

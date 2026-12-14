@@ -86,6 +86,15 @@ async def test_watch_unblock_roundtrip_and_snapshots(repo: RequestRepository) ->
     assert await repo.get_unblock_alert_time(row_id, "s1") is None
 
 
+async def test_screen_preference_roundtrip(repo: RequestRepository) -> None:
+    await repo.create(1, "ET001", "PRHN", TODAY, screen_preference="PCX")
+    assert await repo.exists(1, "ET001", "PRHN", TODAY, screen_preference="PCX")
+    assert not await repo.exists(1, "ET001", "PRHN", TODAY)
+    row = (await repo.list_all())[0]
+    assert row.screen_preference == "PCX"
+    assert row.preference_label() == "screen:PCX"
+
+
 async def test_authorized_users_gate(repo: RequestRepository) -> None:
     assert not await repo.is_authorized(7)
     await repo.authorize_chat(7)

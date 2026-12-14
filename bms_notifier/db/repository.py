@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS requests (
     min_adjacent_seats INTEGER NOT NULL DEFAULT 0,
     seat_category     TEXT    NOT NULL DEFAULT '',
     watch_unblock     INTEGER NOT NULL DEFAULT 0,
-    opening_alerted   INTEGER NOT NULL DEFAULT 0
+    opening_alerted   INTEGER NOT NULL DEFAULT 0,
+    screen_preference TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_requests_chat_movie_venue
     ON requests (chat_id, movie_code, venue_code);
@@ -54,11 +55,13 @@ _MIGRATIONS = (
     "ALTER TABLE requests ADD COLUMN seat_category TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE requests ADD COLUMN watch_unblock INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE requests ADD COLUMN opening_alerted INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE requests ADD COLUMN screen_preference TEXT NOT NULL DEFAULT ''",
 )
 
 _COLUMNS = (
     "id, chat_id, movie_code, venue_code, date, created_at,"
-    " min_adjacent_seats, seat_category, watch_unblock, opening_alerted"
+    " min_adjacent_seats, seat_category, watch_unblock, opening_alerted,"
+    " screen_preference"
 )
 
 
@@ -74,6 +77,7 @@ class RequestRow:
     seat_category: str = ""
     watch_unblock: bool = False
     opening_alerted: bool = False
+    screen_preference: str = ""
 
     @property
     def has_seat_preferences(self) -> bool:
@@ -85,6 +89,8 @@ class RequestRow:
             bits.append(f"seats:{self.min_adjacent_seats}")
         if self.seat_category:
             bits.append(f"cat:{self.seat_category}")
+        if self.screen_preference:
+            bits.append(f"screen:{self.screen_preference}")
         if self.watch_unblock:
             bits.append("watch:unblock")
         return " ".join(bits)
@@ -102,6 +108,7 @@ def _to_row(row: tuple) -> RequestRow:
         seat_category=row[7] if len(row) > 7 else "",
         watch_unblock=bool(row[8]) if len(row) > 8 else False,
         opening_alerted=bool(row[9]) if len(row) > 9 else False,
+        screen_preference=row[10] if len(row) > 10 else "",
     )
 
 
@@ -131,14 +138,16 @@ class RequestRepository:
         min_adjacent_seats: int = 0,
         seat_category: str = "",
         watch_unblock: bool = False,
+        screen_preference: str = "",
     ) -> bool:
         async with aiosqlite.connect(self._db_path) as db:
             cursor = await db.execute(
                 "SELECT 1 FROM requests WHERE chat_id=? AND movie_code=?"
                 " AND venue_code=? AND date=? AND min_adjacent_seats=? AND seat_category=?"
-                " AND watch_unblock=? LIMIT 1",
+                " AND watch_unblock=? AND screen_preference=? LIMIT 1",
                 (chat_id, movie_code, venue_code, show_date.isoformat(),
-                 min_adjacent_seats, seat_category, int(watch_unblock)),
+                 min_adjacent_seats, seat_category, int(watch_unblock),
+                 screen_preference),
             )
             return await cursor.fetchone() is not None
 
@@ -151,14 +160,16 @@ class RequestRepository:
         min_adjacent_seats: int = 0,
         seat_category: str = "",
         watch_unblock: bool = False,
+        screen_preference: str = "",
     ) -> int:
         async with aiosqlite.connect(self._db_path) as db:
             cursor = await db.execute(
                 "INSERT INTO requests (chat_id, movie_code, venue_code, date,"
-                " min_adjacent_seats, seat_category, watch_unblock)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                " min_adjacent_seats, seat_category, watch_unblock, screen_preference)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (chat_id, movie_code, venue_code, show_date.isoformat(),
-                 min_adjacent_seats, seat_category, int(watch_unblock)),
+                 min_adjacent_seats, seat_category, int(watch_unblock),
+                 screen_preference),
             )
             await db.commit()
             return int(cursor.lastrowid or 0)

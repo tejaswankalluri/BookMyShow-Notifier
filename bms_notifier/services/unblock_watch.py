@@ -31,6 +31,7 @@ from datetime import UTC, date, datetime
 from ..db.repository import RequestRepository, RequestRow
 from ..venues import VENUE_NAMES
 from .bms_client import BmsClient, MovieListing, ShowInfo, build_booking_url
+from .screen_match import filter_shows
 from .seat_decoder import Seat, SeatState
 from .seat_match import max_adjacent_run
 
@@ -189,6 +190,16 @@ async def _check_watcher(
             return False
         listing = schedule.find(row.movie_code)
         if listing is None:
+            return False
+        listing = MovieListing(
+            event_code=listing.event_code,
+            title=listing.title,
+            language=listing.language,
+            dimension=listing.dimension,
+            show_times=listing.show_times,
+            shows=filter_shows(listing.shows, listing, row.screen_preference),
+        )
+        if row.screen_preference and not listing.shows:
             return False
 
         sent_any = False
