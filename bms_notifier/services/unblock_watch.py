@@ -35,6 +35,7 @@ from .screen_match import filter_shows
 from .seat_decoder import Seat, SeatState
 from .seat_match import max_adjacent_run
 from .time_match import filter_shows_by_time
+from .title_match import find_by_title
 
 log = logging.getLogger(__name__)
 
@@ -189,9 +190,15 @@ async def _check_watcher(
             return False
         if schedule is None:
             return False
-        listing = schedule.find(row.movie_code)
+        listing = (
+            find_by_title(schedule.movies, row.movie_query)
+            if row.movie_query
+            else schedule.find(row.movie_code)
+        )
         if listing is None:
             return False
+        if row.movie_query and listing.event_code != row.movie_code:
+            await repo.set_matched_movie_code(row.id, listing.event_code)
         matched = filter_shows(listing.shows, listing, row.screen_preference)
         matched = filter_shows_by_time(matched, row.time_preference)
         listing = MovieListing(

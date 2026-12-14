@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS requests (
     watch_unblock     INTEGER NOT NULL DEFAULT 0,
     opening_alerted   INTEGER NOT NULL DEFAULT 0,
     screen_preference TEXT    NOT NULL DEFAULT '',
-    time_preference   TEXT    NOT NULL DEFAULT ''
+    time_preference   TEXT    NOT NULL DEFAULT '',
+    movie_query       TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_requests_chat_movie_venue
     ON requests (chat_id, movie_code, venue_code);
@@ -58,12 +59,13 @@ _MIGRATIONS = (
     "ALTER TABLE requests ADD COLUMN opening_alerted INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE requests ADD COLUMN screen_preference TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE requests ADD COLUMN time_preference TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE requests ADD COLUMN movie_query TEXT NOT NULL DEFAULT ''",
 )
 
 _COLUMNS = (
     "id, chat_id, movie_code, venue_code, date, created_at,"
     " min_adjacent_seats, seat_category, watch_unblock, opening_alerted,"
-    " screen_preference, time_preference"
+    " screen_preference, time_preference, movie_query"
 )
 
 
@@ -81,6 +83,7 @@ class RequestRow:
     opening_alerted: bool = False
     screen_preference: str = ""
     time_preference: str = ""
+    movie_query: str = ""  # fuzzy title query for /track enrollments ('' = by event code)
 
     @property
     def has_seat_preferences(self) -> bool:
@@ -115,6 +118,7 @@ def _to_row(row: tuple) -> RequestRow:
         opening_alerted=bool(row[9]) if len(row) > 9 else False,
         screen_preference=row[10] if len(row) > 10 else "",
         time_preference=row[11] if len(row) > 11 else "",
+        movie_query=row[12] if len(row) > 12 else "",
     )
 
 
@@ -146,15 +150,17 @@ class RequestRepository:
         watch_unblock: bool = False,
         screen_preference: str = "",
         time_preference: str = "",
+        movie_query: str = "",
     ) -> bool:
         async with aiosqlite.connect(self._db_path) as db:
             cursor = await db.execute(
                 "SELECT 1 FROM requests WHERE chat_id=? AND movie_code=?"
                 " AND venue_code=? AND date=? AND min_adjacent_seats=? AND seat_category=?"
-                " AND watch_unblock=? AND screen_preference=? AND time_preference=? LIMIT 1",
+                " AND watch_unblock=? AND screen_preference=? AND time_preference=?"
+                " AND movie_query=? LIMIT 1",
                 (chat_id, movie_code, venue_code, show_date.isoformat(),
                  min_adjacent_seats, seat_category, int(watch_unblock),
-                 screen_preference, time_preference),
+                 screen_preference, time_preference, movie_query),
             )
             return await cursor.fetchone() is not None
 
@@ -169,16 +175,17 @@ class RequestRepository:
         watch_unblock: bool = False,
         screen_preference: str = "",
         time_preference: str = "",
+        movie_query: str = "",
     ) -> int:
         async with aiosqlite.connect(self._db_path) as db:
             cursor = await db.execute(
                 "INSERT INTO requests (chat_id, movie_code, venue_code, date,"
                 " min_adjacent_seats, seat_category, watch_unblock, screen_preference,"
-                " time_preference)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " time_preference, movie_query)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (chat_id, movie_code, venue_code, show_date.isoformat(),
                  min_adjacent_seats, seat_category, int(watch_unblock),
-                 screen_preference, time_preference),
+                 screen_preference, time_preference, movie_query),
             )
             await db.commit()
             return int(cursor.lastrowid or 0)
@@ -202,6 +209,15 @@ class RequestRepository:
         async with aiosqlite.connect(self._db_path) as db:
             await db.execute("DELETE FROM requests WHERE id=?", (request_id,))
             await db.execute("DELETE FROM unblock_alerts WHERE request_id=?", (request_id,))
+            await db.commit()
+
+    async def set_matched_movie_code(self, request_id: int, movie_code: str) -> None:
+        """Pin a /track enrollment to the event code it matched (keeps the
+        fuzzy query for display; matching becomes exact from then on)."""
+        async with aiosqlite.connect(self._db_path) as db:
+            await db.execute(
+                "UPDATE requests SET movie_code=? WHERE id=?", (movie_code, request_id)
+            )
             await db.commit()
 
     async def mark_opening_alerted(self, request_id: int) -> None:

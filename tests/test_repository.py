@@ -104,6 +104,21 @@ async def test_time_preference_roundtrip(repo: RequestRepository) -> None:
     assert row.preference_label() == "time:12:55"
 
 
+async def test_movie_query_roundtrip(repo: RequestRepository) -> None:
+    row_id = await repo.create(
+        1, "", "PRHN", TODAY, watch_unblock=True, movie_query="Avengers Doomsday"
+    )
+    assert await repo.exists(
+        1, "", "PRHN", TODAY, watch_unblock=True, movie_query="Avengers Doomsday"
+    )
+    assert not await repo.exists(1, "", "PRHN", TODAY, movie_query="Avengers Doomsday")
+    row = (await repo.list_all())[0]
+    assert row.movie_query == "Avengers Doomsday" and row.movie_code == ""
+    await repo.set_matched_movie_code(row_id, "ET00526336")
+    pinned = (await repo.list_all())[0]
+    assert pinned.movie_code == "ET00526336" and pinned.movie_query == "Avengers Doomsday"
+
+
 async def test_authorized_users_gate(repo: RequestRepository) -> None:
     assert not await repo.is_authorized(7)
     await repo.authorize_chat(7)

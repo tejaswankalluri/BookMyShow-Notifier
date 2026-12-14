@@ -21,6 +21,7 @@ from telegram.ext import ContextTypes
 
 from ..db.repository import RequestRepository, RequestRow
 from ..services.bms_client import VenueSchedule, build_booking_url, format_show_line
+from ..services.notify import resolve_listing
 from ..services.screen_match import filter_shows
 from ..services.seat_decoder import SeatSummary
 from ..services.seat_image import render_seat_layout_png
@@ -42,6 +43,10 @@ START_MESSAGE = """\
 Available commands are:
 
 /unlock <password> - Unlock access (only needed if asked for a password)
+
+/track <venue_code> <date_string> <movie name...> - Watch a venue/date for
+a movie by (fuzzy) name before it has an event code, e.g.
+/track PRHN 17-12-2026 Avengers Doomsday screen:PCX watch:unblock
 
 /wl - Get your waiting list (shows the id of each enrollment)
 
@@ -80,6 +85,7 @@ class EnrollSpec:
     watch_unblock: bool = False
     screen_preference: str = ""
     time_preference: str = ""
+    movie_query: str = ""  # /track fuzzy title query ('' = matched by event code)
 
 
 def parse_enroll(
@@ -258,6 +264,115 @@ async def enroll(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await message.reply_text("Registerd movie")
 
 
+_FLAG_KEYS = ("seats:", "cat:", "screen:", "time:", "watch:")
+
+
+def parse_track(text: str, today: date) -> EnrollSpec | str:
+    """Parse '/track VENUE DD-MM-YYYY <movie name...> [flags...]'.
+
+    The name is every remaining token except trailing key:value flags
+    (seats:/cat:/screen:/time:/watch:), which are parsed like /enroll's.
+    """
+    usage = "input should be /track VENUE DATE MOVIE_NAME"
+    parts = text.split()
+    if len(parts) < 4:
+        return f"Invalid Input. {usage}"
+    _, venue_code, date_str = parts[0], parts[1], parts[2]
+    if len(venue_code) != 4:
+        return f"Invalid Venue code. {usage}"
+    try:
+        show_date = datetime.strptime(date_str, "%d-%m-%Y").date()
+    except ValueError:
+        return "Invalid date. date should be a week from now. format(DD-MM-YYYY)"
+    if not (today <= show_date <= today + timedelta(days=7)):
+        return "Invalid date. date should be a week from now. format(DD-MM-YYYY)"
+
+    rest = parts[3:]
+    name_tokens: list[str] = []
+    flag_tokens: list[str] = []
+    for token in rest:
+        if token.lower().startswith(_FLAG_KEYS):
+            flag_tokens.append(token)
+        elif flag_tokens:
+            return (
+                f"Invalid option '{token}'. {usage} [seats:N] [cat:NAME] "
+                "[screen:TEXT] [time:HH:MM] [watch:unblock]"
+            )
+        else:
+            name_tokens.append(token)
+    if not name_tokens:
+        return f"Invalid Input. {usage} — movie name is missing"
+
+    # Reuse /enroll option parsing on the flag tail via a synthetic command.
+    synthetic = " ".join(["/enroll", "ET00000000", venue_code, date_str, *flag_tokens])
+    parsed = parse_enroll(synthetic, today, command="track")
+    if isinstance(parsed, str):
+        return parsed
+    return EnrollSpec(
+        movie_code="",
+        venue_code=venue_code,
+        show_date=show_date,
+        min_adjacent_seats=parsed.min_adjacent_seats,
+        seat_category=parsed.seat_category,
+        watch_unblock=parsed.watch_unblock,
+        screen_preference=parsed.screen_preference,
+        time_preference=parsed.time_preference,
+        movie_query=" ".join(name_tokens),
+    )
+
+
+async def track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """'/track VENUE DD-MM-YYYY <movie name...>' — fuzzy-watch a venue/date
+    for a movie that may not be listed yet (no event code needed)."""
+    message = update.effective_message
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    if message is None or chat_id is None or message.text is None:
+        return
+    if not await _is_authorized(context, chat_id):
+        await _deny(update)
+        return
+    parsed = parse_track(message.text, _today(context))
+    if isinstance(parsed, str):
+        await message.reply_text(parsed)
+        return
+    repo = _repo(context)
+    try:
+        if await repo.exists(
+            chat_id,
+            parsed.movie_code,
+            parsed.venue_code,
+            parsed.show_date,
+            parsed.min_adjacent_seats,
+            parsed.seat_category,
+            parsed.watch_unblock,
+            parsed.screen_preference,
+            parsed.time_preference,
+            parsed.movie_query,
+        ):
+            await message.reply_text("Already Exist")
+            return
+        await repo.create(
+            chat_id,
+            parsed.movie_code,
+            parsed.venue_code,
+            parsed.show_date,
+            parsed.min_adjacent_seats,
+            parsed.seat_category,
+            parsed.watch_unblock,
+            parsed.screen_preference,
+            parsed.time_preference,
+            parsed.movie_query,
+        )
+    except Exception:  # noqa: BLE001
+        log.exception("track failed chat_id=%s", chat_id)
+        return
+    await message.reply_text(
+        f"Tracking '{parsed.movie_query}' at {parsed.venue_code} on "
+        f"{parsed.show_date.strftime('%d-%m-%Y')}. "
+        "You'll be notified when a matching movie is listed."
+    )
+
+
 async def waiting_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     chat_id = update.effective_chat.id if update.effective_chat else None
@@ -305,7 +420,7 @@ def _format_waiting_list_entry(
     r: RequestRow, schedule: VenueSchedule | None
 ) -> str:
     """One /wl entry: title, preference tags, watch state, matching shows only."""
-    listing = schedule.find(r.movie_code) if schedule else None
+    listing = resolve_listing(schedule, r) if schedule else None
     venue_name = (
         (schedule.venue_name if schedule else "")
         or VENUE_NAMES.get(r.venue_code)
@@ -315,6 +430,8 @@ def _format_waiting_list_entry(
     when = r.date.strftime("%d %b %Y")
 
     tags: list[str] = []
+    if r.movie_query:
+        tags.append(f"track:{r.movie_query}")
     if r.min_adjacent_seats > 0:
         tags.append(f"seats:{r.min_adjacent_seats}")
     if r.seat_category:

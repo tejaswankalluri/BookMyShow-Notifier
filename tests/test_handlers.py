@@ -10,8 +10,10 @@ from bms_notifier.telegram.handlers import (
     ACCESS_DENIED_MESSAGE,
     delete_enrollment,
     enroll,
+    parse_track,
     seats,
     start,
+    track,
     unlock,
     venue_list,
     waiting_list,
@@ -152,6 +154,45 @@ async def test_password_gate_open_when_unset(repo: RequestRepository) -> None:
     update, message = make_update("/start")
     await start(update, ctx)  # type: ignore[arg-type]
     assert "/enroll" in message.replies[0]
+
+
+def test_parse_track() -> None:
+    from bms_notifier.telegram.handlers import EnrollSpec
+
+    result = parse_track("/track PRHN 14-12-2026 Avengers Doomsday", TODAY)
+    assert result == EnrollSpec(
+        movie_code="", venue_code="PRHN", show_date=date(2026, 12, 14),
+        movie_query="Avengers Doomsday",
+    )
+    result = parse_track(
+        "/track PRHN 14-12-2026 Avengers Doomsday screen:PCX watch:unblock", TODAY
+    )
+    assert isinstance(result, EnrollSpec)
+    assert result.movie_query == "Avengers Doomsday"
+    assert result.screen_preference == "PCX" and result.watch_unblock is True
+
+
+def test_parse_track_errors() -> None:
+    assert isinstance(parse_track("/track PRHN", TODAY), str)
+    assert isinstance(parse_track("/track PRH 14-12-2026 Foo", TODAY), str)
+    assert isinstance(parse_track("/track PRHN 99-99-9999 Foo", TODAY), str)
+    assert isinstance(parse_track("/track PRHN 14-12-2026 screen:PCX", TODAY), str)
+
+
+async def test_track_command(repo: RequestRepository) -> None:
+    ctx = make_context(repo)
+    update, message = make_update("/track PRHN 14-12-2026 Avengers Doomsday")
+    await track(update, ctx)  # type: ignore[arg-type]
+    assert message.replies == [
+        "Tracking 'Avengers Doomsday' at PRHN on 14-12-2026. "
+        "You'll be notified when a matching movie is listed."
+    ]
+    rows = await repo.list_for_chat(7)
+    assert [(r.movie_code, r.movie_query) for r in rows] == [("", "Avengers Doomsday")]
+
+    update, message = make_update("/track PRHN 14-12-2026 Avengers Doomsday")
+    await track(update, ctx)  # type: ignore[arg-type]
+    assert message.replies == ["Already Exist"]
 
 
 async def test_start_lists_commands(repo: RequestRepository) -> None:

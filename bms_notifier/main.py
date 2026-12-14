@@ -19,6 +19,7 @@ from .telegram.handlers import (
     enroll,
     seats,
     start,
+    track,
     unlock,
     venue_list,
     waiting_list,
@@ -69,6 +70,8 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CommandHandler("delete", delete_enrollment))
     application.add_handler(CommandHandler("cancel", delete_enrollment))
     application.add_handler(CommandHandler("seats", seats))
+    application.add_handler(CommandHandler("track", track))
+    application.add_handler(CommandHandler("search", track))
     application.add_handler(CommandHandler("venue", venue_list))
     application.add_error_handler(_on_error)
     return application

@@ -213,6 +213,59 @@ async def test_watch_unblock_opening_alert_keeps_enrollment_and_seeds(
     assert (await repo.list_all())[0].id == row_id
 
 
+async def test_track_fuzzy_match_pins_code_and_alerts(repo: RequestRepository) -> None:
+    await repo.create(
+        42, "", "PRHN", TODAY, watch_unblock=True, movie_query="avengers doomsday"
+    )
+    sent: list[tuple[int, str]] = []
+
+    async def send(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    class TrackBms(FakeBms):
+        async def fetch_schedule(self, venue_code: str, show_date: date):
+            from bms_notifier.services.bms_client import MovieListing, VenueSchedule
+
+            listing = MovieListing(
+                event_code="ET00526336",
+                title="Avengers: Doomsday",
+                language="English",
+                dimension="DOLBY CINEMA 3D",
+                shows=(
+                    ShowInfo(time="11:00 AM", session_id="s1", screen="SCREEN 1"),
+                ),
+            )
+            return VenueSchedule(venue_name="ALLU Cinemas: Kokapet", movies=(listing,))
+
+        async def fetch_seat_layout(self, session_id: str, venue_code: str):
+            from bms_notifier.services.seat_decoder import Seat, SeatState
+
+            return (Seat(row="K", number="1", state=SeatState.AVAILABLE, category="GOLD"),)
+
+    notified = await remainder_job(repo, TrackBms(set()), send)  # type: ignore[arg-type]
+    assert notified == 1
+    assert "Avengers: Doomsday (ET00526336)" in sent[0][1]
+    rows = await repo.list_all()
+    assert len(rows) == 1  # watch:unblock keeps it alive
+    assert rows[0].movie_code == "ET00526336"  # pinned on match
+    assert rows[0].movie_query == "avengers doomsday"
+    assert rows[0].opening_alerted is True
+
+
+async def test_track_no_match_keeps_watching(repo: RequestRepository) -> None:
+    await repo.create(42, "", "PRHN", TODAY, watch_unblock=True, movie_query="nonexistent film")
+    sent: list[tuple[int, str]] = []
+
+    async def send(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    notified = await remainder_job(repo, FakeWatchBms({"ET_MATCH"}), send)  # type: ignore[arg-type]
+    assert notified == 0
+    assert sent == []
+    rows = await repo.list_all()
+    assert len(rows) == 1 and rows[0].movie_code == ""
+
+
 async def test_daily_cleanup_removes_expired_only(repo: RequestRepository) -> None:
     await repo.create(1, "ET_OLD", "PRHN", TODAY - timedelta(days=2))
     await repo.create(1, "ET_TODAY", "PRHN", TODAY)

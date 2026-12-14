@@ -20,7 +20,17 @@ from .screen_match import filter_shows
 from .seat_decoder import SeatSummary
 from .seat_match import SeatMatch, evaluate_show, preference_met
 from .time_match import filter_shows_by_time
+from .title_match import find_by_title
 from .unblock_watch import encode_snapshot
+
+
+def resolve_listing(schedule, row: RequestRow):
+    """Listing for an enrollment: exact event code, or fuzzy title (/track)."""
+    if schedule is None:
+        return None
+    if row.movie_query:
+        return find_by_title(schedule.movies, row.movie_query)
+    return schedule.find(row.movie_code)
 
 log = logging.getLogger(__name__)
 
@@ -83,11 +93,14 @@ async def _check_one(
         except Exception:  # noqa: BLE001 - one bad row must not fail the job
             log.exception("check failed for request id=%s", row.id)
             return False
-        listing = schedule.find(row.movie_code) if schedule else None
+        listing = resolve_listing(schedule, row)
         log.debug("check id=%s movie=%s venue=%s date=%s matched=%s",
                   row.id, row.movie_code, row.venue_code, row.date, listing is not None)
         if listing is None:
             return False
+        if row.movie_query and listing.event_code != row.movie_code:
+            # /track match: pin the code so later matching is exact.
+            await repo.set_matched_movie_code(row.id, listing.event_code)
 
         # Screen + time preferences: only matching shows count.
         wanted_shows = filter_shows(listing.shows, listing, row.screen_preference)
