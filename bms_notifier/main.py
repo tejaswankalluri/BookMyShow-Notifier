@@ -14,7 +14,15 @@ from .config import Settings
 from .db.repository import RequestRepository
 from .scheduler import build_scheduler
 from .services.bms_client import BmsClient
-from .telegram.handlers import delete_enrollment, enroll, seats, start, venue_list, waiting_list
+from .telegram.handlers import (
+    delete_enrollment,
+    enroll,
+    seats,
+    start,
+    unlock,
+    venue_list,
+    waiting_list,
+)
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +35,7 @@ def build_application(settings: Settings) -> Application:
         await repo.init()
         app.bot_data["repo"] = repo
         app.bot_data["bms"] = bms
+        app.bot_data["bot_password"] = settings.bot_password
 
         async def send(chat_id: int, text: str) -> None:
             await app.bot.send_message(chat_id=chat_id, text=text)
@@ -54,6 +63,7 @@ def build_application(settings: Settings) -> Application:
         .build()
     )
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("unlock", unlock))
     application.add_handler(CommandHandler("enroll", enroll))
     application.add_handler(CommandHandler("wl", waiting_list))
     application.add_handler(CommandHandler("delete", delete_enrollment))

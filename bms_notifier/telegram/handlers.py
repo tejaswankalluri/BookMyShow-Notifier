@@ -8,6 +8,7 @@ isBetween(now, now+7d) on a midnight-parsed date rejected same-day dates).
 from __future__ import annotations
 
 import asyncio
+import hmac
 import io
 import logging
 from collections.abc import Callable
@@ -27,8 +28,18 @@ from ..venues import VENUE_MESSAGES, VENUE_NAMES
 
 log = logging.getLogger(__name__)
 
+# Shown to anyone who hasn't unlocked (and to wrong-password attempts).
+ACCESS_DENIED_MESSAGE = """\
+Due to high demand, public access to this bot is currently disabled.
+This bot is only enabled for internal use.
+
+If you were given an access password, unlock with: /unlock <password>
+Otherwise, please check back later."""
+
 START_MESSAGE = """\
 Available commands are:
+
+/unlock <password> - Unlock access (only needed if asked for a password)
 
 /wl - Get your waiting list (shows the id of each enrollment)
 
@@ -132,15 +143,64 @@ def _today(context: ContextTypes.DEFAULT_TYPE) -> date:
     return provider()
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+def _bot_password(context: ContextTypes.DEFAULT_TYPE) -> str:
+    return str(context.application.bot_data.get("bot_password", "") or "")
+
+
+async def _is_authorized(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> bool:
+    """Gate check: open when no password configured; otherwise only chats
+    that unlocked with /unlock <password> pass (everyone, including
+    pre-existing users, must unlock). Scheduled alerts are unaffected."""
+    if not _bot_password(context):
+        return True
+    return await _repo(context).is_authorized(chat_id)
+
+
+async def _deny(update: Update) -> None:
     if update.effective_message:
-        await update.effective_message.reply_text(START_MESSAGE)
+        await update.effective_message.reply_text(ACCESS_DENIED_MESSAGE)
+
+
+async def unlock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """'/unlock <password>' — authorize this chat if the password matches."""
+    message = update.effective_message
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    if message is None or chat_id is None or message.text is None:
+        return
+    if not _bot_password(context):
+        await message.reply_text("Access is open — no password needed. Send /start.")
+        return
+    if await _is_authorized(context, chat_id):
+        await message.reply_text("You're already unlocked. Send /start to see commands.")
+        return
+    parts = message.text.split(maxsplit=1)
+    supplied = parts[1].strip() if len(parts) == 2 else ""
+    if supplied and hmac.compare_digest(supplied, _bot_password(context)):
+        await _repo(context).authorize_chat(chat_id)
+        log.info("unlocked chat_id=%s", chat_id)
+        await message.reply_text("✅ Access unlocked. Send /start to see commands.")
+        return
+    await message.reply_text(ACCESS_DENIED_MESSAGE)
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    if message is None:
+        return
+    if chat_id is not None and not await _is_authorized(context, chat_id):
+        await _deny(update)
+        return
+    await message.reply_text(START_MESSAGE)
 
 
 async def enroll(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     chat_id = update.effective_chat.id if update.effective_chat else None
     if message is None or chat_id is None or message.text is None:
+        return
+    if not await _is_authorized(context, chat_id):
+        await _deny(update)
         return
     parsed = parse_enroll(message.text, _today(context))
     if isinstance(parsed, str):
@@ -178,6 +238,9 @@ async def waiting_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     message = update.effective_message
     chat_id = update.effective_chat.id if update.effective_chat else None
     if message is None or chat_id is None:
+        return
+    if not await _is_authorized(context, chat_id):
+        await _deny(update)
         return
     try:
         rows = await _repo(context).list_for_chat(chat_id)
@@ -257,6 +320,9 @@ async def delete_enrollment(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     chat_id = update.effective_chat.id if update.effective_chat else None
     if message is None or chat_id is None or message.text is None:
         return
+    if not await _is_authorized(context, chat_id):
+        await _deny(update)
+        return
     parts = message.text.split()
     request_id = -1
     if len(parts) == 2:
@@ -303,7 +369,11 @@ async def seats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """'/seats ET… VENUE DD-MM-YYYY [HH:MM]' — availability, or a seat map
     for one showtime when the optional time token is given."""
     message = update.effective_message
-    if message is None or message.text is None:
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    if message is None or chat_id is None or message.text is None:
+        return
+    if not await _is_authorized(context, chat_id):
+        await _deny(update)
         return
     parts = message.text.split()
     time_arg = parts[4] if len(parts) >= 5 else ""
@@ -433,7 +503,11 @@ async def seats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def venue_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
-    if message is None:
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    if message is None or chat_id is None:
+        return
+    if not await _is_authorized(context, chat_id):
+        await _deny(update)
         return
     for part in VENUE_MESSAGES:
         await message.reply_text(part)

@@ -25,7 +25,8 @@ Telegram bot: [@notifymyshowbot](https://t.me/notifymyshowbot)
 
 | Command | Description |
 |---|---|
-| `/start` | Show available commands |
+| `/start` | Show available commands (requires unlock when `BOT_PASSWORD` is set) |
+| `/unlock <password>` | Unlock access when a password gate is configured (`BOT_PASSWORD` env). Everyone must unlock once per chat; existing enrollments keep alerting meanwhile |
 | `/enroll <movie_code> <venue_code> <DD-MM-YYYY> [seats:N] [cat:NAME] [watch:unblock]` | Notify me when this movie is listed at this venue on this date. Date must be within 7 days. Optional `seats:N` = only alert when N adjacent seats are available; `cat:NAME` = only seats in that category (enrollment keeps watching until preferences are met); `watch:unblock` = also alert whenever previously blocked seats become available again after booking opens. Example: `/enroll ET00310790 PVKC 22-04-2021 seats:2 cat:GOLD watch:unblock` |
 | `/wl` | Show your waiting list, with the enrollment id (`#<id>`) of each entry |
 | `/delete <id>` (alias `/cancel`) | Remove an enrollment by id, e.g. `/delete 4` |

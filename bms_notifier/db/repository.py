@@ -41,6 +41,11 @@ CREATE TABLE IF NOT EXISTS unblock_alerts (
     last_alerted_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (request_id, session_id)
 );
+
+CREATE TABLE IF NOT EXISTS authorized_users (
+    chat_id INTEGER PRIMARY KEY,
+    authorized_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 # Columns added after the initial schema; applied to pre-existing DBs in init().
@@ -264,6 +269,22 @@ class RequestRepository:
             )
             await db.commit()
             return _to_row(row)
+
+    # --- password gate (authorized_users) ---
+
+    async def is_authorized(self, chat_id: int) -> bool:
+        async with aiosqlite.connect(self._db_path) as db:
+            cursor = await db.execute(
+                "SELECT 1 FROM authorized_users WHERE chat_id=? LIMIT 1", (chat_id,)
+            )
+            return await cursor.fetchone() is not None
+
+    async def authorize_chat(self, chat_id: int) -> None:
+        async with aiosqlite.connect(self._db_path) as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO authorized_users (chat_id) VALUES (?)", (chat_id,)
+            )
+            await db.commit()
 
     async def delete_before(self, before: date) -> int:
         """Delete expired rows (date < `before`). Returns rows deleted."""

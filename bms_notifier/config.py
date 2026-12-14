@@ -11,6 +11,10 @@ class Settings:
     telegram_bot_token: str
     database_path: Path = Path("data/bookmyshow.db")
 
+    # Password gate: when set, users must /unlock <password> before using the
+    # bot. Users with existing enrollments are grandfathered in. Empty = open.
+    bot_password: str = ""
+
     # BookMyShow v3 venue API (proven in the curl_cffi spike, /tmp/opencode).
     bms_region_code: str = "HYD"
     bms_region_slug: str = "hyderabad"
@@ -44,6 +48,7 @@ class Settings:
         return cls(
             telegram_bot_token=token,
             database_path=Path(os.environ.get("DATABASE_PATH", "data/bookmyshow.db")),
+            bot_password=os.environ.get("BOT_PASSWORD", "").strip(),
             bms_region_code=os.environ.get("BMS_REGION_CODE", "HYD"),
             bms_region_slug=os.environ.get("BMS_REGION_SLUG", "hyderabad"),
             bms_impersonate=os.environ.get("BMS_IMPERSONATE", "chrome"),

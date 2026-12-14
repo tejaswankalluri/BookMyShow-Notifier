@@ -7,10 +7,12 @@ import pytest
 
 from bms_notifier.db.repository import RequestRepository
 from bms_notifier.telegram.handlers import (
+    ACCESS_DENIED_MESSAGE,
     delete_enrollment,
     enroll,
     seats,
     start,
+    unlock,
     venue_list,
     waiting_list,
 )
@@ -80,13 +82,14 @@ class FakeBms:
         )
 
 
-def make_context(repo: RequestRepository, bms=None):
+def make_context(repo: RequestRepository, bms=None, password: str = ""):
     return SimpleNamespace(
         application=SimpleNamespace(
             bot_data={
                 "repo": repo,
                 "today_provider": lambda: TODAY,
                 "bms": bms or FakeBms(),
+                "bot_password": password,
             }
         )
     )
@@ -97,6 +100,58 @@ async def repo(tmp_path: Path) -> RequestRepository:
     r = RequestRepository(tmp_path / "test.db")
     await r.init()
     return r
+
+
+async def test_password_gate_blocks_then_unlocks(repo: RequestRepository) -> None:
+    ctx = make_context(repo, password="s3cret")
+    # Locked out: every gated command gets the disabled message
+    for handler, text in [
+        (start, "/start"),
+        (enroll, "/enroll ET00526528 PRHN 14-12-2026"),
+        (waiting_list, "/wl"),
+        (delete_enrollment, "/delete 1"),
+        (seats, "/seats ET00526528 PRHN 14-12-2026"),
+        (venue_list, "/venue"),
+    ]:
+        update, message = make_update(text)
+        await handler(update, ctx)  # type: ignore[arg-type]
+        assert message.replies == [ACCESS_DENIED_MESSAGE], text
+
+    # Wrong password: still denied, not authorized
+    update, message = make_update("/unlock wrong")
+    await unlock(update, ctx)  # type: ignore[arg-type]
+    assert message.replies == [ACCESS_DENIED_MESSAGE]
+    assert not await repo.is_authorized(7)
+
+    # No password supplied: denied
+    update, message = make_update("/unlock")
+    await unlock(update, ctx)  # type: ignore[arg-type]
+    assert message.replies == [ACCESS_DENIED_MESSAGE]
+
+    # Correct password: unlocked, then commands work
+    update, message = make_update("/unlock s3cret")
+    await unlock(update, ctx)  # type: ignore[arg-type]
+    assert message.replies == ["✅ Access unlocked. Send /start to see commands."]
+    assert await repo.is_authorized(7)
+
+    update, message = make_update("/start")
+    await start(update, ctx)  # type: ignore[arg-type]
+    assert "/enroll" in message.replies[0]
+
+    # Already unlocked: friendly no-op
+    update, message = make_update("/unlock s3cret")
+    await unlock(update, ctx)  # type: ignore[arg-type]
+    assert message.replies == ["You're already unlocked. Send /start to see commands."]
+
+
+async def test_password_gate_open_when_unset(repo: RequestRepository) -> None:
+    ctx = make_context(repo)  # no password configured
+    update, message = make_update("/unlock anything")
+    await unlock(update, ctx)  # type: ignore[arg-type]
+    assert message.replies == ["Access is open — no password needed. Send /start."]
+    update, message = make_update("/start")
+    await start(update, ctx)  # type: ignore[arg-type]
+    assert "/enroll" in message.replies[0]
 
 
 async def test_start_lists_commands(repo: RequestRepository) -> None:

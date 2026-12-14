@@ -86,6 +86,15 @@ async def test_watch_unblock_roundtrip_and_snapshots(repo: RequestRepository) ->
     assert await repo.get_unblock_alert_time(row_id, "s1") is None
 
 
+async def test_authorized_users_gate(repo: RequestRepository) -> None:
+    assert not await repo.is_authorized(7)
+    await repo.authorize_chat(7)
+    assert await repo.is_authorized(7)
+    await repo.authorize_chat(7)  # idempotent
+    assert await repo.is_authorized(7)
+    assert not await repo.is_authorized(8)
+
+
 async def test_init_migrates_old_schema(tmp_path: Path) -> None:
     import sqlite3
 
