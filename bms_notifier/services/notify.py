@@ -18,6 +18,7 @@ from ..venues import VENUE_NAMES
 from .bms_client import BmsClient, MovieListing, build_booking_url, format_show_line
 from .seat_decoder import SeatSummary
 from .seat_match import SeatMatch, evaluate_show, preference_met
+from .unblock_watch import encode_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -88,9 +89,12 @@ async def _check_one(
 
         summaries: dict[str, SeatSummary | None] = {}
         matches: dict[str, SeatMatch] = {}
-        if row.has_seat_preferences:
+        needs_layouts = row.has_seat_preferences or row.watch_unblock
+        if needs_layouts:
             # Seat-aware watch: only alert when a show satisfies the
             # adjacency/category preferences; otherwise keep watching.
+            # watch:unblock additionally seeds a seat snapshot baseline so
+            # later releases are detected as blocked->available transitions.
             for show in listing.shows[:8]:
                 if not show.session_id:
                     continue
@@ -98,6 +102,12 @@ async def _check_one(
                 if seats is None:
                     continue
                 summaries[show.session_id] = SeatSummary.from_seats(seats)
+                if row.watch_unblock and not row.opening_alerted:
+                    await repo.put_seat_snapshot(
+                        show.session_id, encode_snapshot(seats)
+                    )
+                if not row.has_seat_preferences:
+                    continue
                 match = evaluate_show(
                     seats,
                     show,
@@ -106,12 +116,14 @@ async def _check_one(
                 )
                 if preference_met(match, min_adjacent=row.min_adjacent_seats):
                     matches[show.session_id] = match
-            if not matches:
+            if row.has_seat_preferences and not matches:
                 log.debug(
                     "seat prefs unmet id=%s movie=%s venue=%s prefs=[%s]; keep watching",
                     row.id, row.movie_code, row.venue_code, row.preference_label(),
                 )
                 return False
+            if row.opening_alerted:
+                return False  # already told them; unblock job owns follow-ups
         else:
             try:
                 summaries = await bms.fetch_seat_summaries(listing, row.venue_code)
@@ -131,7 +143,12 @@ async def _check_one(
                 city_slug=bms.city_slug,
             ),
         )
-        await repo.delete(row.id)
+        if row.watch_unblock:
+            # Keep the enrollment alive for unblock watching; the opening
+            # alert must not fire again on later remainder ticks.
+            await repo.mark_opening_alerted(row.id)
+        else:
+            await repo.delete(row.id)
         return True
 
 

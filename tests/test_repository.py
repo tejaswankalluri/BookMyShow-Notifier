@@ -60,6 +60,32 @@ async def test_seat_preferences_roundtrip(repo: RequestRepository) -> None:
     assert row.preference_label() == "seats:2 cat:GOLD"
 
 
+async def test_watch_unblock_roundtrip_and_snapshots(repo: RequestRepository) -> None:
+    row_id = await repo.create(1, "ET001", "PRHN", TODAY, watch_unblock=True)
+    assert await repo.exists(1, "ET001", "PRHN", TODAY, watch_unblock=True)
+    assert not await repo.exists(1, "ET001", "PRHN", TODAY)
+    row = (await repo.list_all())[0]
+    assert row.watch_unblock is True and row.opening_alerted is False
+    assert row.preference_label() == "watch:unblock"
+
+    await repo.mark_opening_alerted(row_id)
+    assert (await repo.list_all())[0].opening_alerted is True
+
+    assert await repo.get_seat_snapshot("s1") is None
+    await repo.put_seat_snapshot("s1", b"blob1")
+    assert await repo.get_seat_snapshot("s1") == b"blob1"
+    await repo.put_seat_snapshot("s1", b"blob2")
+    assert await repo.get_seat_snapshot("s1") == b"blob2"
+
+    assert await repo.get_unblock_alert_time(row_id, "s1") is None
+    await repo.record_unblock_alert(row_id, "s1")
+    assert await repo.get_unblock_alert_time(row_id, "s1") is not None
+
+    # Deleting the enrollment clears its alert rows
+    await repo.delete(row_id)
+    assert await repo.get_unblock_alert_time(row_id, "s1") is None
+
+
 async def test_init_migrates_old_schema(tmp_path: Path) -> None:
     import sqlite3
 

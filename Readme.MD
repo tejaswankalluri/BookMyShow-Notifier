@@ -26,7 +26,7 @@ Telegram bot: [@notifymyshowbot](https://t.me/notifymyshowbot)
 | Command | Description |
 |---|---|
 | `/start` | Show available commands |
-| `/enroll <movie_code> <venue_code> <DD-MM-YYYY> [seats:N] [cat:NAME]` | Notify me when this movie is listed at this venue on this date. Date must be within 7 days. Optional `seats:N` = only alert when N adjacent seats are available; `cat:NAME` = only seats in that category (enrollment keeps watching until preferences are met). Example: `/enroll ET00310790 PVKC 22-04-2021 seats:2 cat:GOLD` |
+| `/enroll <movie_code> <venue_code> <DD-MM-YYYY> [seats:N] [cat:NAME] [watch:unblock]` | Notify me when this movie is listed at this venue on this date. Date must be within 7 days. Optional `seats:N` = only alert when N adjacent seats are available; `cat:NAME` = only seats in that category (enrollment keeps watching until preferences are met); `watch:unblock` = also alert whenever previously blocked seats become available again after booking opens. Example: `/enroll ET00310790 PVKC 22-04-2021 seats:2 cat:GOLD watch:unblock` |
 | `/wl` | Show your waiting list, with the enrollment id (`#<id>`) of each entry |
 | `/delete <id>` (alias `/cancel`) | Remove an enrollment by id, e.g. `/delete 4` |
 | `/seats <movie_code> <venue_code> <DD-MM-YYYY> [HH:MM]` | Seat availability per showtime (available/total + per-category counts); with a time (e.g. `11:00`, `14:00`) sends a seat-layout **PNG photo** for that show (🟩 available · ⬛ booked · 🟧 unknown; rendered at 2× on the layout's fixed slot grid — aisles/spacer rows preserved — for crisp pinch-zoom), falling back to a text map if rendering fails |
@@ -67,6 +67,15 @@ Movie codes are in the movie page URL, e.g.
    `/wl` likewise enriches listed movies live (one schedule lookup per
    venue+date group) and falls back to bare codes for movies not yet listed.
    A daily 00:00 UTC job deletes expired enrollments.
+
+4. **Unblock watcher** (`watch:unblock`): in Hyderabad, seats are often
+   blocked at opening and released later. With `watch:unblock` the enrollment
+   stays active after the opening alert; every `UNBLOCK_INTERVAL_SECONDS`
+   (default 120s) the bot re-fetches each show's seat layout, diffs it
+   against a compressed snapshot from the previous poll, and alerts only on
+   seats that transitioned blocked → available (throttled per show by
+   `UNBLOCK_ALERT_COOLDOWN_SECONDS`, default 600s). With `seats:N`/`cat:NAME`
+   set, only newly freed seats satisfying the preference trigger an alert.
 
 ## Run on a VM (Docker)
 

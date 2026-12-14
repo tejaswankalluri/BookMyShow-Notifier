@@ -15,6 +15,7 @@ from .config import Settings
 from .db.repository import RequestRepository
 from .services.bms_client import BmsClient
 from .services.notify import SendMessage, daily_cleanup, remainder_job
+from .services.unblock_watch import unblock_job
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +40,18 @@ def build_scheduler(
         except Exception:  # noqa: BLE001
             log.exception("daily cleanup failed")
 
+    async def _unblock() -> None:
+        try:
+            await unblock_job(
+                repo,
+                bms,
+                send,
+                concurrency=settings.remainder_concurrency,
+                alert_cooldown_seconds=settings.unblock_alert_cooldown_seconds,
+            )
+        except Exception:  # noqa: BLE001 - a failed tick must not kill the scheduler
+            log.exception("unblock job failed")
+
     async def _heartbeat() -> None:
         try:
             settings.heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
@@ -50,6 +63,13 @@ def build_scheduler(
         _remainder,
         trigger=IntervalTrigger(seconds=settings.remainder_interval_seconds),
         id="remainder",
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _unblock,
+        trigger=IntervalTrigger(seconds=settings.unblock_interval_seconds),
+        id="unblock_watch",
         max_instances=1,
         coalesce=True,
     )

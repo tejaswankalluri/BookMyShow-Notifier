@@ -114,6 +114,44 @@ async def test_remainder_no_rows(repo: RequestRepository) -> None:
     assert await remainder_job(repo, FakeBms(set()), send) == 0  # type: ignore[arg-type]
 
 
+class FakeWatchBms(FakeBms):
+    """Watch-aware fake: schedules + layouts for the opening-alert path."""
+
+    async def fetch_seat_layout(self, session_id: str, venue_code: str):
+        from bms_notifier.services.seat_decoder import Seat, SeatState
+
+        return (
+            Seat(row="K", number="1", state=SeatState.AVAILABLE, category="GOLD"),
+            Seat(row="K", number="2", state=SeatState.NOT_AVAILABLE, category="GOLD"),
+        )
+
+
+async def test_watch_unblock_opening_alert_keeps_enrollment_and_seeds(
+    repo: RequestRepository,
+) -> None:
+    row_id = await repo.create(42, "ET_MATCH", "PRHN", TODAY, watch_unblock=True)
+    sent: list[tuple[int, str]] = []
+
+    async def send(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    notified = await remainder_job(repo, FakeWatchBms({"ET_MATCH"}), send)  # type: ignore[arg-type]
+    assert notified == 1
+    assert "tickets are open!" in sent[0][1]
+    rows = await repo.list_all()
+    assert len(rows) == 1  # enrollment survives for unblock watching
+    assert rows[0].opening_alerted is True
+    # Baseline snapshots seeded for both shows
+    assert await repo.get_seat_snapshot("s1") is not None
+    assert await repo.get_seat_snapshot("s2") is not None
+
+    # Second remainder tick: opening alert must not repeat
+    notified2 = await remainder_job(repo, FakeWatchBms({"ET_MATCH"}), send)  # type: ignore[arg-type]
+    assert notified2 == 0
+    assert len(sent) == 1
+    assert (await repo.list_all())[0].id == row_id
+
+
 async def test_daily_cleanup_removes_expired_only(repo: RequestRepository) -> None:
     await repo.create(1, "ET_OLD", "PRHN", TODAY - timedelta(days=2))
     await repo.create(1, "ET_TODAY", "PRHN", TODAY)

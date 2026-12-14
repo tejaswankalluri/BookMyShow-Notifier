@@ -22,21 +22,38 @@ CREATE TABLE IF NOT EXISTS requests (
     date              TEXT    NOT NULL,
     created_at        TEXT    NOT NULL DEFAULT (datetime('now')),
     min_adjacent_seats INTEGER NOT NULL DEFAULT 0,
-    seat_category     TEXT    NOT NULL DEFAULT ''
+    seat_category     TEXT    NOT NULL DEFAULT '',
+    watch_unblock     INTEGER NOT NULL DEFAULT 0,
+    opening_alerted   INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_requests_chat_movie_venue
     ON requests (chat_id, movie_code, venue_code);
+
+CREATE TABLE IF NOT EXISTS seat_snapshots (
+    session_id TEXT PRIMARY KEY,
+    state_blob BLOB NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS unblock_alerts (
+    request_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    last_alerted_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (request_id, session_id)
+);
 """
 
 # Columns added after the initial schema; applied to pre-existing DBs in init().
 _MIGRATIONS = (
     "ALTER TABLE requests ADD COLUMN min_adjacent_seats INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE requests ADD COLUMN seat_category TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE requests ADD COLUMN watch_unblock INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE requests ADD COLUMN opening_alerted INTEGER NOT NULL DEFAULT 0",
 )
 
 _COLUMNS = (
     "id, chat_id, movie_code, venue_code, date, created_at,"
-    " min_adjacent_seats, seat_category"
+    " min_adjacent_seats, seat_category, watch_unblock, opening_alerted"
 )
 
 
@@ -50,6 +67,8 @@ class RequestRow:
     created_at: str
     min_adjacent_seats: int = 0
     seat_category: str = ""
+    watch_unblock: bool = False
+    opening_alerted: bool = False
 
     @property
     def has_seat_preferences(self) -> bool:
@@ -61,6 +80,8 @@ class RequestRow:
             bits.append(f"seats:{self.min_adjacent_seats}")
         if self.seat_category:
             bits.append(f"cat:{self.seat_category}")
+        if self.watch_unblock:
+            bits.append("watch:unblock")
         return " ".join(bits)
 
 
@@ -74,6 +95,8 @@ def _to_row(row: tuple) -> RequestRow:
         created_at=row[5],
         min_adjacent_seats=row[6] if len(row) > 6 else 0,
         seat_category=row[7] if len(row) > 7 else "",
+        watch_unblock=bool(row[8]) if len(row) > 8 else False,
+        opening_alerted=bool(row[9]) if len(row) > 9 else False,
     )
 
 
@@ -102,14 +125,15 @@ class RequestRepository:
         show_date: date,
         min_adjacent_seats: int = 0,
         seat_category: str = "",
+        watch_unblock: bool = False,
     ) -> bool:
         async with aiosqlite.connect(self._db_path) as db:
             cursor = await db.execute(
                 "SELECT 1 FROM requests WHERE chat_id=? AND movie_code=?"
                 " AND venue_code=? AND date=? AND min_adjacent_seats=? AND seat_category=?"
-                " LIMIT 1",
+                " AND watch_unblock=? LIMIT 1",
                 (chat_id, movie_code, venue_code, show_date.isoformat(),
-                 min_adjacent_seats, seat_category),
+                 min_adjacent_seats, seat_category, int(watch_unblock)),
             )
             return await cursor.fetchone() is not None
 
@@ -121,13 +145,15 @@ class RequestRepository:
         show_date: date,
         min_adjacent_seats: int = 0,
         seat_category: str = "",
+        watch_unblock: bool = False,
     ) -> int:
         async with aiosqlite.connect(self._db_path) as db:
             cursor = await db.execute(
                 "INSERT INTO requests (chat_id, movie_code, venue_code, date,"
-                " min_adjacent_seats, seat_category) VALUES (?, ?, ?, ?, ?, ?)",
+                " min_adjacent_seats, seat_category, watch_unblock)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (chat_id, movie_code, venue_code, show_date.isoformat(),
-                 min_adjacent_seats, seat_category),
+                 min_adjacent_seats, seat_category, int(watch_unblock)),
             )
             await db.commit()
             return int(cursor.lastrowid or 0)
@@ -150,6 +176,70 @@ class RequestRepository:
     async def delete(self, request_id: int) -> None:
         async with aiosqlite.connect(self._db_path) as db:
             await db.execute("DELETE FROM requests WHERE id=?", (request_id,))
+            await db.execute("DELETE FROM unblock_alerts WHERE request_id=?", (request_id,))
+            await db.commit()
+
+    async def mark_opening_alerted(self, request_id: int) -> None:
+        async with aiosqlite.connect(self._db_path) as db:
+            await db.execute(
+                "UPDATE requests SET opening_alerted=1 WHERE id=?", (request_id,)
+            )
+            await db.commit()
+
+    async def list_unblock_watchers(self) -> list[RequestRow]:
+        async with aiosqlite.connect(self._db_path) as db:
+            cursor = await db.execute(
+                f"SELECT {_COLUMNS} FROM requests WHERE watch_unblock=1 ORDER BY date, id"
+            )
+            return [_to_row(r) for r in await cursor.fetchall()]
+
+    # --- per-seat unblock watcher state ---
+
+    async def get_seat_snapshot(self, session_id: str) -> bytes | None:
+        async with aiosqlite.connect(self._db_path) as db:
+            cursor = await db.execute(
+                "SELECT state_blob FROM seat_snapshots WHERE session_id=?", (session_id,)
+            )
+            row = await cursor.fetchone()
+            return bytes(row[0]) if row else None
+
+    async def put_seat_snapshot(self, session_id: str, blob: bytes) -> None:
+        async with aiosqlite.connect(self._db_path) as db:
+            await db.execute(
+                "INSERT INTO seat_snapshots (session_id, state_blob, updated_at)"
+                " VALUES (?, ?, datetime('now'))"
+                " ON CONFLICT(session_id) DO UPDATE SET"
+                " state_blob=excluded.state_blob, updated_at=excluded.updated_at",
+                (session_id, blob),
+            )
+            await db.commit()
+
+    async def delete_seat_snapshot(self, session_id: str) -> None:
+        async with aiosqlite.connect(self._db_path) as db:
+            await db.execute(
+                "DELETE FROM seat_snapshots WHERE session_id=?", (session_id,)
+            )
+            await db.commit()
+
+    async def get_unblock_alert_time(self, request_id: int, session_id: str) -> str | None:
+        async with aiosqlite.connect(self._db_path) as db:
+            cursor = await db.execute(
+                "SELECT last_alerted_at FROM unblock_alerts"
+                " WHERE request_id=? AND session_id=?",
+                (request_id, session_id),
+            )
+            row = await cursor.fetchone()
+            return str(row[0]) if row else None
+
+    async def record_unblock_alert(self, request_id: int, session_id: str) -> None:
+        async with aiosqlite.connect(self._db_path) as db:
+            await db.execute(
+                "INSERT INTO unblock_alerts (request_id, session_id, last_alerted_at)"
+                " VALUES (?, ?, datetime('now'))"
+                " ON CONFLICT(request_id, session_id) DO UPDATE SET"
+                " last_alerted_at=excluded.last_alerted_at",
+                (request_id, session_id),
+            )
             await db.commit()
 
     async def delete_for_chat(self, request_id: int, chat_id: int) -> RequestRow | None:
@@ -169,6 +259,9 @@ class RequestRepository:
             await db.execute(
                 "DELETE FROM requests WHERE id=? AND chat_id=?", (request_id, chat_id)
             )
+            await db.execute(
+                "DELETE FROM unblock_alerts WHERE request_id=?", (request_id,)
+            )
             await db.commit()
             return _to_row(row)
 
@@ -178,5 +271,6 @@ class RequestRepository:
             cursor = await db.execute(
                 "DELETE FROM requests WHERE date < ?", (before.isoformat(),)
             )
+            deleted = int(cursor.rowcount or 0)
             await db.commit()
-            return int(cursor.rowcount or 0)
+            return deleted

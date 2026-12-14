@@ -40,6 +40,19 @@ def test_seat_preferences() -> None:
     assert result.seat_category == "SILVER" and result.min_adjacent_seats == 0
 
 
+def test_watch_unblock_option() -> None:
+    result = parse_enroll("/enroll ET1 PRHN 14-12-2026 watch:unblock", TODAY)
+    assert isinstance(result, EnrollSpec)
+    assert result.watch_unblock is True
+    result = parse_enroll("/enroll ET1 PRHN 14-12-2026 seats:2 watch:unblock", TODAY)
+    assert isinstance(result, EnrollSpec)
+    assert result.watch_unblock is True and result.min_adjacent_seats == 2
+
+
+def test_bad_watch_option() -> None:
+    assert err("/enroll ET1 PRHN 14-12-2026 watch:foo").startswith("Invalid watch")
+
+
 def test_bad_seat_preferences() -> None:
     assert err("/enroll ET1 PRHN 14-12-2026 seats:0").startswith("Invalid seats")
     assert err("/enroll ET1 PRHN 14-12-2026 seats:x").startswith("Invalid seats")

@@ -28,6 +28,10 @@ class Settings:
     remainder_interval_seconds: int = 120
     remainder_concurrency: int = 5
 
+    # Per-seat unblock watcher (watch:unblock enrollments).
+    unblock_interval_seconds: int = 120
+    unblock_alert_cooldown_seconds: int = 600
+
     log_level: str = "INFO"
 
     @classmethod
@@ -63,5 +67,9 @@ class Settings:
                 os.environ.get("REMAINDER_INTERVAL_SECONDS", "120")
             ),
             remainder_concurrency=int(os.environ.get("REMAINDER_CONCURRENCY", "5")),
+            unblock_interval_seconds=int(os.environ.get("UNBLOCK_INTERVAL_SECONDS", "120")),
+            unblock_alert_cooldown_seconds=int(
+                os.environ.get("UNBLOCK_ALERT_COOLDOWN_SECONDS", "600")
+            ),
             log_level=os.environ.get("LOG_LEVEL", "INFO"),
         )
