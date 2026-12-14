@@ -95,6 +95,15 @@ async def test_screen_preference_roundtrip(repo: RequestRepository) -> None:
     assert row.preference_label() == "screen:PCX"
 
 
+async def test_time_preference_roundtrip(repo: RequestRepository) -> None:
+    await repo.create(1, "ET001", "PRHN", TODAY, time_preference="12:55")
+    assert await repo.exists(1, "ET001", "PRHN", TODAY, time_preference="12:55")
+    assert not await repo.exists(1, "ET001", "PRHN", TODAY)
+    row = (await repo.list_all())[0]
+    assert row.time_preference == "12:55"
+    assert row.preference_label() == "time:12:55"
+
+
 async def test_authorized_users_gate(repo: RequestRepository) -> None:
     assert not await repo.is_authorized(7)
     await repo.authorize_chat(7)

@@ -49,16 +49,18 @@ Available commands are:
 per showtime for a listed movie
 
 /enroll <movie_code> <venue_code> <date_string> [seats:N] [cat:NAME]
-[screen:TEXT] [watch:unblock] - Enroll for notification for given movie
-at given venue on given date.
+[screen:TEXT] [time:HH:MM] [watch:unblock] - Enroll for notification
+for given movie at given venue on given date.
 Optional seats:N = alert only when N adjacent seats are available;
 cat:NAME = only seats in that category (e.g. cat:GOLD);
 screen:TEXT = only shows on a matching screen, e.g. screen:PCX or
 screen:SCREEN 6 (fuzzy match on screen name/type);
+time:HH:MM = only that showtime, e.g. time:12:55 or time:2:00PM;
 watch:unblock = also alert whenever previously blocked seats become
 available again after booking opens (enrollment stays active).
 
-- Example Usage: /enroll ET00310790 PVKC 22-04-2021 seats:2 cat:GOLD screen:PCX watch:unblock
+- Example Usage: /enroll ET00310790 PVKC 22-04-2021 seats:2 cat:GOLD screen:PCX
+  time:20:30 watch:unblock
 
 - Date string should be in DD-MM-YYYY format
 
@@ -75,18 +77,18 @@ class EnrollSpec:
     seat_category: str = ""
     watch_unblock: bool = False
     screen_preference: str = ""
+    time_preference: str = ""
 
 
 def parse_enroll(
     text: str, today: date, command: str = "enroll"
 ) -> EnrollSpec | str:
-    """Parse '/enroll ET… VENUE DD-MM-YYYY [seats:N] [cat:NAME] [screen:TEXT] [watch:unblock]'.
-
-    Also reused by /seats for its first four tokens.
+    """Parse '/enroll ET… VENUE DD-MM-YYYY [seats:N] [cat:NAME] [screen:TEXT]
+    [time:HH:MM] [watch:unblock]'. Also reused by /seats for its first four tokens.
     Returns an EnrollSpec or an error message string ready to send to the user.
     """
     usage = f"input should be /{command} MOVIECODE VENUECODE DATE"
-    options_hint = "[seats:N] [cat:NAME] [screen:TEXT] [watch:unblock]"
+    options_hint = "[seats:N] [cat:NAME] [screen:TEXT] [time:HH:MM] [watch:unblock]"
     parts = text.split()
     if len(parts) < 4:
         return f"Invalid Input. {usage}"
@@ -106,6 +108,7 @@ def parse_enroll(
     category = ""
     watch_unblock = False
     screen_preference = ""
+    time_preference = ""
     for token in parts[4:]:
         key, sep, value = token.partition(":")
         if not sep:
@@ -125,6 +128,10 @@ def parse_enroll(
             screen_preference = value.strip()
             if not screen_preference:
                 return "Invalid screen option. screen:TEXT needs a value, e.g. screen:PCX"
+        elif key == "time":
+            time_preference = value.strip()
+            if not time_preference:
+                return "Invalid time option. time:HH:MM needs a value, e.g. time:12:55"
         elif key == "watch":
             if value.strip().lower() != "unblock":
                 return "Invalid watch option. watch:unblock is the only supported value"
@@ -139,6 +146,7 @@ def parse_enroll(
         seat_category=category,
         watch_unblock=watch_unblock,
         screen_preference=screen_preference,
+        time_preference=time_preference,
     )
 
 
@@ -227,6 +235,7 @@ async def enroll(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parsed.seat_category,
             parsed.watch_unblock,
             parsed.screen_preference,
+            parsed.time_preference,
         ):
             await message.reply_text("Already Exist")
             return
@@ -239,6 +248,7 @@ async def enroll(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parsed.seat_category,
             parsed.watch_unblock,
             parsed.screen_preference,
+            parsed.time_preference,
         )
     except Exception:  # noqa: BLE001 - original swallowed errors silently
         log.exception("enroll failed chat_id=%s", chat_id)

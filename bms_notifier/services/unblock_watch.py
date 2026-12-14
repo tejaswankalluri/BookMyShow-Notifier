@@ -34,6 +34,7 @@ from .bms_client import BmsClient, MovieListing, ShowInfo, build_booking_url
 from .screen_match import filter_shows
 from .seat_decoder import Seat, SeatState
 from .seat_match import max_adjacent_run
+from .time_match import filter_shows_by_time
 
 log = logging.getLogger(__name__)
 
@@ -191,15 +192,17 @@ async def _check_watcher(
         listing = schedule.find(row.movie_code)
         if listing is None:
             return False
+        matched = filter_shows(listing.shows, listing, row.screen_preference)
+        matched = filter_shows_by_time(matched, row.time_preference)
         listing = MovieListing(
             event_code=listing.event_code,
             title=listing.title,
             language=listing.language,
             dimension=listing.dimension,
             show_times=listing.show_times,
-            shows=filter_shows(listing.shows, listing, row.screen_preference),
+            shows=matched,
         )
-        if row.screen_preference and not listing.shows:
+        if (row.screen_preference or row.time_preference) and not listing.shows:
             return False
 
         sent_any = False

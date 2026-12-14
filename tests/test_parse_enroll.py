@@ -58,6 +58,19 @@ def test_screen_option() -> None:
     assert result.screen_preference == "hdr-barco" and result.min_adjacent_seats == 2
 
 
+def test_time_option() -> None:
+    result = parse_enroll("/enroll ET1 PRHN 14-12-2026 time:12:55", TODAY)
+    assert isinstance(result, EnrollSpec)
+    assert result.time_preference == "12:55"
+    result = parse_enroll("/enroll ET1 PRHN 14-12-2026 screen:PCX time:2:00PM", TODAY)
+    assert isinstance(result, EnrollSpec)
+    assert result.time_preference == "2:00PM" and result.screen_preference == "PCX"
+
+
+def test_bad_time_option() -> None:
+    assert err("/enroll ET1 PRHN 14-12-2026 time:").startswith("Invalid time")
+
+
 def test_bad_screen_option() -> None:
     assert err("/enroll ET1 PRHN 14-12-2026 screen:").startswith("Invalid screen")
 

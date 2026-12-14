@@ -161,6 +161,20 @@ async def test_screen_preference_no_match_keeps_watching(repo: RequestRepository
     assert len(await repo.list_all()) == 1
 
 
+async def test_time_preference_filters_shows(repo: RequestRepository) -> None:
+    await repo.create(42, "ET_MATCH", "PRHN", TODAY, time_preference="11:00")
+    sent: list[tuple[int, str]] = []
+
+    async def send(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    notified = await remainder_job(repo, FakeBms({"ET_MATCH"}), send)  # type: ignore[arg-type]
+    assert notified == 1
+    assert "11:00 AM" in sent[0][1]
+    assert "02:00 PM" not in sent[0][1]
+    assert "/s1/" in sent[0][1] and "/s2/" not in sent[0][1]
+
+
 class FakeWatchBms(FakeBms):
     """Watch-aware fake: schedules + layouts for the opening-alert path."""
 

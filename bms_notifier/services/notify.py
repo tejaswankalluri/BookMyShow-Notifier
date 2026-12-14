@@ -19,6 +19,7 @@ from .bms_client import BmsClient, MovieListing, build_booking_url, format_show_
 from .screen_match import filter_shows
 from .seat_decoder import SeatSummary
 from .seat_match import SeatMatch, evaluate_show, preference_met
+from .time_match import filter_shows_by_time
 from .unblock_watch import encode_snapshot
 
 log = logging.getLogger(__name__)
@@ -88,12 +89,15 @@ async def _check_one(
         if listing is None:
             return False
 
-        # Screen preference: only shows on the requested screen count.
+        # Screen + time preferences: only matching shows count.
         wanted_shows = filter_shows(listing.shows, listing, row.screen_preference)
-        if row.screen_preference and not wanted_shows:
+        wanted_shows = filter_shows_by_time(wanted_shows, row.time_preference)
+        if (row.screen_preference or row.time_preference) and not wanted_shows:
             log.debug(
-                "screen pref unmet id=%s movie=%s venue=%s screen=[%s]; keep watching",
-                row.id, row.movie_code, row.venue_code, row.screen_preference,
+                "screen/time pref unmet id=%s movie=%s venue=%s screen=[%s] time=[%s];"
+                " keep watching",
+                row.id, row.movie_code, row.venue_code,
+                row.screen_preference, row.time_preference,
             )
             return False
         if wanted_shows != listing.shows:
