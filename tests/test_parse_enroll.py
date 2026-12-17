@@ -20,10 +20,10 @@ def test_valid() -> None:
     assert result == EnrollSpec("ET00310790", "PVKC", TODAY + timedelta(days=2))
 
 
-def test_today_and_day7_allowed() -> None:
+def test_today_and_day14_allowed() -> None:
     assert isinstance(parse_enroll(f"/enroll ET1 PVKC {fmt(TODAY)}", TODAY), EnrollSpec)
     assert isinstance(
-        parse_enroll(f"/enroll ET1 PVKC {fmt(TODAY + timedelta(days=7))}", TODAY), EnrollSpec
+        parse_enroll(f"/enroll ET1 PVKC {fmt(TODAY + timedelta(days=14))}", TODAY), EnrollSpec
     )
 
 
@@ -101,6 +101,6 @@ def test_bad_date_format() -> None:
 
 def test_past_and_far_future_rejected() -> None:
     past = fmt(TODAY - timedelta(days=1))
-    far = fmt(TODAY + timedelta(days=8))
+    far = fmt(TODAY + timedelta(days=15))
     assert err(f"/enroll ET123 PVKC {past}").startswith("Invalid date")
     assert err(f"/enroll ET123 PVKC {far}").startswith("Invalid date")

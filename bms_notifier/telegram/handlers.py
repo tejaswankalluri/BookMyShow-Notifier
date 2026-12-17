@@ -108,9 +108,9 @@ def parse_enroll(
     try:
         show_date = datetime.strptime(date_str, "%d-%m-%Y").date()
     except ValueError:
-        return "Invalid date. date should be a week from now. format(DD-MM-YYYY)"
-    if not (today <= show_date <= today + timedelta(days=7)):
-        return "Invalid date. date should be a week from now. format(DD-MM-YYYY)"
+        return "Invalid date. date should be within 2 weeks from now. format(DD-MM-YYYY)"
+    if not (today <= show_date <= today + timedelta(days=14)):
+        return "Invalid date. date should be within 2 weeks from now. format(DD-MM-YYYY)"
 
     min_adjacent = 0
     category = ""
@@ -283,9 +283,9 @@ def parse_track(text: str, today: date) -> EnrollSpec | str:
     try:
         show_date = datetime.strptime(date_str, "%d-%m-%Y").date()
     except ValueError:
-        return "Invalid date. date should be a week from now. format(DD-MM-YYYY)"
-    if not (today <= show_date <= today + timedelta(days=7)):
-        return "Invalid date. date should be a week from now. format(DD-MM-YYYY)"
+        return "Invalid date. date should be within 2 weeks from now. format(DD-MM-YYYY)"
+    if not (today <= show_date <= today + timedelta(days=14)):
+        return "Invalid date. date should be within 2 weeks from now. format(DD-MM-YYYY)"
 
     rest = parts[3:]
     name_tokens: list[str] = []
